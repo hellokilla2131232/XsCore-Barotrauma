@@ -237,10 +237,25 @@ $docPairs = @(
     @{ Source = (Join-Path $repoRoot "changes.md"); Name = "changes.md" }
 )
 
+# 运行产物黑名单：这些是游戏运行时生成的，绝不能进发布包
+$runtimeArtifacts = @(
+    'AILod.cfg',
+    'cl_report.txt',
+    'StatusThrottle_diag.log',
+    'AILod_diag.log'
+)
+
+function Test-RuntimeArtifact([System.IO.FileInfo]$f) {
+    if ($f.Extension -eq '.log') { return $true }
+    if ($runtimeArtifacts -contains $f.Name) { return $true }
+    return $false
+}
+
 function Get-ModEntries([string]$modName) {
     $modPath = Join-Path $repoRoot $modName
     $list = [System.Collections.Generic.List[hashtable]]::new()
     foreach ($f in Get-ChildItem -LiteralPath $modPath -Recurse -File) {
+        if (Test-RuntimeArtifact $f) { continue }
         $rel = $f.FullName.Substring($modPath.Length + 1).Replace('\', '/')
         $list.Add(@{ Source = $f.FullName; EntryName = "LocalMods/$modName/$rel" })
     }

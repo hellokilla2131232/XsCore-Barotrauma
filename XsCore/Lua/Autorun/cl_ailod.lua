@@ -55,6 +55,14 @@ local defaults = {
     idleInterval = 0.25,
     enabled      = true,
     combatAuto   = true,    -- 战斗时自动缩小远场半径
+    statusMode   = "safe",  -- StatusEffect 节流强度：safe / medium / aggressive
+}
+
+-- statusMode 合法值（顺序即显示顺序）
+local STATUS_MODES = {
+    { key = "safe",         label = "安全（只拦 Always，兼容所有 mod）" },
+    { key = "medium",       label = "中等（排除反应堆/泵/照明/门）" },
+    { key = "aggressive",   label = "[实验性] 全拦（可能坏功能，默认不建议）" },
 }
 
 -- 滑块范围
@@ -192,10 +200,28 @@ end
 
 local function SaveCfg()
     local lines = {}
-    for k, _ in pairs(defaults) do
+    local written = {}
+
+    -- 1) 已知字段按固定顺序写，保证文件可读性
+    local order = { "farRadius", "idleInterval", "enabled", "combatAuto", "statusMode" }
+    for _, k in ipairs(order) do
+        if cfg[k] ~= nil then
+            lines[#lines + 1] = string.format("%s=%s", k, tostring(cfg[k]))
+            written[k] = true
+        end
+    end
+
+    -- 2) 未知字段原样保留（C# 侧或用户手工加的其它配置项，不能被冲掉）
+    local extra = {}
+    for k, v in pairs(cfg) do
+        if not written[k] then extra[#extra + 1] = k end
+    end
+    table.sort(extra)
+    for _, k in ipairs(extra) do
         lines[#lines + 1] = string.format("%s=%s", k, tostring(cfg[k]))
     end
-    local content = table.concat(lines, "\n")
+
+    local content = table.concat(lines, "\n") .. "\n"
 
     -- 1) System.IO + UTF8（无 BOM）
     local ok = pcall(function()
@@ -259,6 +285,42 @@ local function BuildPanel()
         GUI.TextBlock(GUI.RectTransform(Vector2(1, 0.05), rt),
             "玩家 3000px 内出现 >=2 个其他角色时判定为战斗中，\n" ..
             "远场半径自动缩到 25%（例如 2000 → 500），打完自动恢复。", nil, nil)
+
+        -------------------------------------------------------------
+        -- StatusEffect 节流模式（三选一，互斥）
+        -------------------------------------------------------------
+        GUI.TextBlock(GUI.RectTransform(Vector2(1, 0.04), rt),
+            "StatusEffect 节流模式（修改后需重启游戏才生效）", nil, nil)
+
+        local modeTicks = {}
+        for i, m in ipairs(STATUS_MODES) do
+            modeTicks[i] = easySettings.TickBox(content, m.label, function (state)
+                if state then
+                    cfg.statusMode = m.key
+                    -- 互斥：取消其它两个
+                    for j, _ in ipairs(STATUS_MODES) do
+                        if j ~= i and modeTicks[j] then
+                            modeTicks[j].Selected = false
+                        end
+                    end
+                    SaveCfg()
+                    print("[AILod] 节流模式 = " .. m.key .. "（重启游戏后生效）")
+                else
+                    -- 不允许全部取消：恢复当前选中的那个
+                    local cur = tostring(cfg.statusMode or "safe")
+                    if cur == m.key and modeTicks[i] then
+                        modeTicks[i].Selected = true
+                    end
+                end
+            end, tostring(cfg.statusMode or "safe") == m.key)
+        end
+
+        GUI.TextBlock(GUI.RectTransform(Vector2(1, 0.07), rt),
+            "安全 = 只拦 type=Always，任何 mod 都不会坏（默认，推荐）\n" ..
+            "中等 = 多拦 OnActive，但排除反应堆/泵/照明/门/潜水服等 30 类设备\n" ..
+            "[实验性] = 除一次性事件外全拦。实测能让 AA CQB 从 15 帧到 60 帧，\n" ..
+            "            但反应堆不发电、泵停转、手电不亮、潜水服减伤失效。仅供测帧率，默认不要开。",
+            nil, nil)
 
         -------------------------------------------------------------
         -- 距离：输入框 + 滑块
@@ -382,6 +444,82 @@ do
         print("[AILod] 面板已注册（ESC 菜单里会出现 XsCore · AI LOD）")
     else
         print("[AILod] !! 面板注册失败: " .. tostring(err))
+    end
+end
+
+---------------------------------------------------------------------
+-- 优化说明面板：做了什么 / 当前什么状态 / 怎么调，一次说清
+---------------------------------------------------------------------
+local function BuildAboutPanel()
+    if not _G.easySettings then return end
+
+    easySettings.AddMenu("XsCore · 优化说明", function (frame)
+        local list = easySettings.BasicList(frame, Vector2(0.72, 0.85))
+        local content = list.Content
+        local rt = content.RectTransform
+
+        local function H(t)  GUI.TextBlock(GUI.RectTransform(Vector2(1, 0.05), rt), t, nil, nil) end
+        local function T(t)  GUI.TextBlock(GUI.RectTransform(Vector2(1, 0.042), rt), t, nil, nil) end
+        local function G()   GUI.TextBlock(GUI.RectTransform(Vector2(1, 0.02), rt), "", nil, nil) end
+
+        H("XsCore 做了什么")
+        T("不改数值、不删单位、不动贴图音效。")
+        T("只在引擎调用层拦掉「同一件事被每帧重复做」的部分。")
+        G()
+
+        H("— C# 层（三个插件）—")
+        T("① AI 距离分级：远场闲置 AI 的 Update 从每帧降到 " .. tostring(cfg.idleInterval) .. " 秒一次")
+        T("    远场半径 " .. tostring(math.floor(cfg.farRadius)) .. " px，实测跳过率 92~94%")
+        T("② 战斗自适应：" .. (cfg.combatAuto and "开（交战时远场自动缩到 25%）" or "关"))
+        T("③ 目标选择节流：EnemyAIController.UpdateTargets 每 3 帧一次，跳过率 66.7%")
+        G()
+
+        H("④ 状态效果节流 —— 当前模式：" .. tostring(cfg.statusMode or "safe"))
+        T("    safe       只拦 type=Always，任何 mod 都不会坏（默认）")
+        T("    medium     多拦 OnActive，但排除反应堆/泵/照明/门/潜水服等 30 类设备")
+        T("    aggressive 除一次性事件外全拦（实验性，会让设备失效）")
+        G()
+
+        H("⑤ 物品时间片分散 —— itemSpread = " .. tostring(cfg.itemSpread or 0))
+        T("    把物品按 ID 分成 N 桶，每帧只跑一桶")
+        T("    跳过时累积时间，轮到时一次性补齐，逻辑等价")
+        T("    0=关闭  2/4/8/16=桶数。实测帧率波动从 38 降到 6")
+        G()
+
+        H("⑥ 物品表缓存")
+        T("    Submarine.GetItems 按船缓存 0.5 秒，所有 AI 共享（实测命中 63~84%）")
+        G()
+
+        H("— Lua 层 —")
+        T("· 战斗感知（xsperffix）：参战角色插进优先队列，检测到 Performance Fix 自动进兼容模式")
+        T("· 光照感知（XsLight）：只影响人类 AI，本地生物保持无限")
+        G()
+
+        H("— 命令 —")
+        T("cl_status     一键体检（Lua 层 / C# 层 / 运行时三栏）")
+        T("cl_report     诊断报告 → LocalMods/XsCore/cl_report.txt")
+        T("cl_perf       帧时间统计（采样 600 帧）")
+        T("cl_fps        读日志里最近一次帧率记录")
+        G()
+
+        H("— 硬件参考 —")
+        T("Barotrauma 是单线程重负载，帧率主要看 CPU 单核性能。")
+        T("i5-6300HQ 这一档：前哨站 30~45、战斗 20~35 属于正常范围。")
+        T("本模组能做的是「削掉尖峰」，不是「突破硬件天花板」。")
+        G()
+
+        H("— 配置文件 —")
+        T("LocalMods/XsCore/AILod.cfg")
+        T("改完 5 秒内自动热重载（statusMode / itemSpread 需重启）")
+    end)
+end
+
+do
+    local ok, err = pcall(BuildAboutPanel)
+    if ok then
+        print("[AILod] 说明面板已注册（XsCore · 优化说明）")
+    else
+        print("[AILod] !! 说明面板注册失败: " .. tostring(err))
     end
 end
 

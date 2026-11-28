@@ -1,5 +1,95 @@
 # XsCore 更新日志
 
+## 1.2.0
+
+战斗优化专题。状态效果节流从「一刀切」改成三档可选，物品更新支持时间片分散，诊断能力全面升级。
+
+### 新增
+
+**三档状态效果节流**
+
+`StatusEffect.Apply` 的拦截策略从固定一套改成三档，用户在 GUI 里切换：
+
+| 档位 | 拦什么 | 实测拦截率 | 兼容性 |
+|---|---|---|---|
+| **安全**（默认） | 只拦 `type=Always` | 14.8% | 任何 mod 都不会坏 |
+| **中等** | `Always` + `OnActive`，但排除 30 类关键设备 | **35%** | 实测功能完整 |
+| **实验性** | 除一次性事件外全拦 | 88% | 反应堆/泵/手电/潜水服会失效 |
+
+关键教训：**`OnWearing` / `OnContaining` / `OnInserted` 是「状态持续生效」，性质等同 `Always`，节流会让潜水服减伤在空档期失效、反应堆燃料检测失联。** 只有 `Always` 和部分 `OnActive` 可以安全降频。
+
+**30 项设备黑名单**
+
+以下关键词命中的物品，效果永远不节流：
+
+```
+动力电气   reactor outpostreactor pump engine battery supercapacitor junctionbox ballast
+照明       flashlight lamp light searchlight
+结构操控   door hatch airlock periscope sonar turret shuttle
+生命维持   oxygen vent scrubber
+穿戴装备   divingsuit diving suit armor armour helmet epsuit epsp scavbody
+```
+
+**5 秒配置热重载**
+
+`StatusThrottlePlugin` 之前只在启动时读配置，改完必须重启。现在跟 `AILodPlugin` 一样，每 5 秒检查 `AILod.cfg` 的修改时间，变了就重载。
+
+日志里会打印：
+
+```
+[XsStatusThrottle] 配置已重载 | 模式=中等(1) | 阈值=0.50s | 节流=1.00s
+```
+
+**`Item.Update` 时间片分散（实验性）**
+
+实测前哨站场景 `Item.Update` 达 60,000 次/秒，是 `StatusEffect.Apply`（3,700 次/秒）的 16 倍。
+
+做法：按 `Item.ID` 哈希分桶，每帧只跑其中一桶；跳过时累积 `deltaTime`，轮到时一次性补齐，逻辑时间连续、行为等价。
+
+```ini
+itemSpread=0        # 0=关闭  2/4/8/16=桶数
+```
+
+实测效果（AA CQB 场景）：
+
+| 配置 | 帧率波动 | 体感 |
+|---|---|---|
+| `itemSpread=0` | 38.3 | 会突然卡顿 |
+| `itemSpread=4` | **5.9** | 稳定但偏低，不卡顿 |
+
+**这是「削峰」不是「提均值」——牺牲平均帧率换帧时间稳定。**
+
+**诊断能力**
+
+- 按签名聚合的调用次数 TOP 10（能看出「哪个物品的哪个效果」）
+- `AddNearbyTargets` / `Affliction.Update` / `Item.Update` / `Hull.Update` 四个探针
+- 帧率记录（`GameMain.PerformanceCounter`），每 30 秒写入日志
+- `cl_report` 现在直接读 `StatusThrottle_diag.log` / `AILod_diag.log`，不用手动翻控制台
+
+### 修复
+
+- `PvPMode` 在 1.15 是 `internal`，直接 `is PvPMode` 会触发 CS0122，改用类型名判断
+- `cl_report` 的 `MOD_PATH` 缺尾斜杠，拼接出 `LocalMods/XsCoreStatusThrottle_diag.log` 导致读不到日志
+- `cl_report` 写文件四个路径全在沙箱外，改成模组目录优先
+- `cl_ailod.lua` 的 `SaveCfg` 只遍历 `defaults` 里的字段，会冲掉未知配置项，改成保留未知字段
+- `verify-compile.ps1` 的 `$repoRoot` 少跳一层目录，一直在输出「仓库里没有含 CSharp 目录的模组包」然后跳过、从没真跑过编译
+
+### 已知限制
+
+- **时间片分散只削峰不提均值**，硬件天花板上不去
+- **`Affliction.Update`（2,500 次/秒）/ `Hull.Update`（1,750 次/秒）暂未分散**
+- **多人游戏服务端需手动把 `CSharp/RunConfig.xml` 的 `<Server>None</Server>` 改成 `Standard`**
+
+### 硬件参考
+
+Barotrauma 是单线程重负载，帧率主要看 CPU 单核性能。
+
+| CPU | 单核 PassMark | 前哨站 | 战斗 |
+|---|---|---|---|
+| i5-6300HQ | ~1750 | 30~45 | 20~35 |
+| i5-8400 | ~2300 | 45~60 | 30~45 |
+| i5-12400 | ~3800 | 55~70 | 45~60 |
+
 ## 1.1.1
 
 清理冗余。移除 `XsBtFix` 附属包，`XsCore` 成为唯一包。

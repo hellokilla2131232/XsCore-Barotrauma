@@ -14,7 +14,8 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
-$repoRoot = Split-Path -Parent $PSScriptRoot
+# $PSScriptRoot = <repo>\.github\scripts，上跳两层才是仓库根目录
+$repoRoot = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 
 function Write-Step([string]$m) { Write-Host ">>> $m" -ForegroundColor Cyan }
 

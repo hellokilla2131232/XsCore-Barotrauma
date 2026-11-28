@@ -453,9 +453,12 @@ namespace XsAILod
             _nextCombatCheck = now + 0.5f;
 
             // PvP 模式：没有「AI 参战」概念，战斗自适应直接失效
+            // 注意：PvPMode 在 1.15 里是 internal，不能直接写 `is PvPMode`（CS0122），
+            // 改用类型名判断，语义等价且不受可见性影响。
             try
             {
-                if (GameMain.GameSession?.GameMode is PvPMode)
+                var gm = GameMain.GameSession?.GameMode;
+                if (gm != null && gm.GetType().Name.IndexOf("PvP", StringComparison.OrdinalIgnoreCase) >= 0)
                 {
                     _inCombat = false;
                     _lastTeamHealth = -1f;

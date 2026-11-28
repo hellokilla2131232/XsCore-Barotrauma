@@ -7,7 +7,17 @@
 -- 为什么存在：
 --   控制台日志滚太快，复制不方便；这个指令把能读到的状态
 --   全部写进一个文件，直接发给开发者定位问题。
+--
+-- 1.2 起：C# 层不再让你自己去翻控制台，而是直接解析同目录下的
+--   StatusThrottle_diag.log / AILod_diag.log，把最后一次统计、探针、帧率
+--   原样带进报告。
 -- =====================================================================
+
+-- 本文件所在目录（LuaCs 传入的第一个参数就是包目录）
+local MOD_PATH = select(1, ...) or ""
+-- 统一成正斜杠并补尾斜杠，避免拼接出 LocalMods\XsCoreStatusThrottle_diag.log
+MOD_PATH = MOD_PATH:gsub("\\", "/")
+if MOD_PATH ~= "" and MOD_PATH:sub(-1) ~= "/" then MOD_PATH = MOD_PATH .. "/" end
 
 local function Safe(fn, default)
     local ok, v = pcall(fn)
@@ -43,12 +53,16 @@ local function SectionEnv()
     W("========== 环境 ==========")
     W("生成时间      : " .. Now())
     -- 版本：多个候选
-    local ver = Safe(function() return Game.Version end, nil)
-              or Safe(function() return Game.VersionString end, nil)
-              or Safe(function() return GameMain.Version end, nil)
-    W("游戏版本      : " .. (ver and tostring(ver) or "读不到（API 名称需确认）"))
-    W("LuaCs 版本    : " .. tostring(Safe(function() return LuaCsSetup.Version end, nil)
-                                     or "读不到"))
+    -- 1.15 里 GameMain.Version 是 static Version 字段
+    local ver = Safe(function() return GameMain.Version end, nil)
+             or Safe(function() return Game.Version end, nil)
+             or Safe(function() return Game.VersionString end, nil)
+    W("游戏版本      : " .. (ver and tostring(ver) or "读不到"))
+
+    -- LuaCs 版本：试多个入口
+    local lv = Safe(function() return LuaCsSetup.Instance.Version end, nil)
+            or Safe(function() return LuaCsSetup.Version end, nil)
+    W("LuaCs 版本    : " .. (lv and tostring(lv) or "读不到"))
 
     -- 各 interval
     W("characterUpdateInterval : " .. tostring(Safe(function() return Game.characterUpdateInterval end, "?")))
@@ -88,12 +102,76 @@ local function SectionOurMods()
         if ub then W("      本地生物基数            : " .. tostring(ub)) end
     end
 
-    -- ---- C# 层（无法直接查，只能列出启动时应有的标记）----
+    -- ---- C# 层：直接读诊断日志 ----
     WL()
-    W("[C# 层]（以下由启动日志确认，本报告无法直接读取）")
-    W("  XsStatusThrottle : 启动日志搜「[XsStatusThrottle] 已加载」")
-    W("  XsAILod          : 启动日志搜「[XsAILod] 已加载」")
-    W("  XsGetItemsCache  : 启动日志搜「[XsGetItemsCache] 命中」")
+    W("[C# 层]（读自 *_diag.log 最后一条统计）")
+
+    -- 多路径回退：MOD_PATH → 游戏根目录 LocalMods → 工坊目录
+    -- 返回 (内容, 成功的路径)
+    local _diagProbe = {}
+    local function ReadDiag(fileName)
+        local candidates = {}
+
+        if MOD_PATH ~= "" then
+            candidates[#candidates + 1] = MOD_PATH .. fileName
+        end
+
+        local base = Safe(function() return System.AppDomain.CurrentDomain.BaseDirectory end, nil)
+        if base then
+            local bs = base:sub(-1)
+            if bs ~= "/" and bs ~= "\\" then base = base .. "/" end
+            candidates[#candidates + 1] = base .. "LocalMods/XsCore/" .. fileName
+            candidates[#candidates + 1] = base .. "LocalMods\\XsCore\\" .. fileName
+        end
+
+        for _, path in ipairs(candidates) do
+            local c = Safe(function() return System.IO.File.ReadAllText(path) end, nil)
+            if not c then c = Safe(function() return File.Read(path) end, nil) end
+            if c and #c > 0 then
+                _diagProbe[#_diagProbe + 1] = path .. "  ✅"
+                return c, path
+            else
+                _diagProbe[#_diagProbe + 1] = path .. "  ✗"
+            end
+        end
+        return nil, nil
+    end
+
+    local function LastLine(content, keyword)
+        if not content then return nil end
+        local found = nil
+        for line in content:gmatch("[^\r\n]+") do
+            if line:find(keyword, 1, true) then found = line end
+        end
+        return found
+    end
+
+    local stLog = ReadDiag("StatusThrottle_diag.log")
+    if stLog then
+        local stat  = LastLine(stLog, "统计 |")
+        local probe = LastLine(stLog, "探针 |")
+        local fps   = LastLine(stLog, "帧率 |")
+        W("  XsStatusThrottle : " .. (stat or "尚未产生统计（开局不足 30 秒）"))
+        if fps   then W("  帧率             : " .. fps) end
+        if probe then W("  范围遍历探针     : " .. probe) end
+    else
+        W("  StatusThrottle_diag.log : 读不到")
+    end
+
+    local alLog = ReadDiag("AILod_diag.log")
+    if alLog then
+        local loaded = LastLine(alLog, "OnLoadCompleted")
+        W("  XsAILod          : " .. (loaded or "无 OnLoadCompleted 记录"))
+    else
+        W("  AILod_diag.log   : 读不到")
+    end
+
+    -- 把尝试过的路径列出来，方便定位是路径错还是权限错
+    if #_diagProbe > 0 then
+        W("  --- 路径探测 ---")
+        W("  MOD_PATH = " .. (MOD_PATH ~= "" and MOD_PATH or "(空)"))
+        for _, p in ipairs(_diagProbe) do W("  " .. p) end
+    end
     WL()
 end
 
@@ -233,7 +311,7 @@ end
 local function SectionNotes()
     W("========== 已知提示 ==========")
     W("  1. GetItemsCache 命中率需要玩一会儿才有数据（刚启动 0% 正常）")
-    W("  2. C# 插件状态只能看启动日志，本报告读不到")
+    W("  2. C# 层状态读自 StatusThrottle_diag.log / AILod_diag.log，若显示读不到请先确认插件已加载")
     W("  3. 如果 EA 报 ambiguous method signature，是 EA 自己的兼容问题")
     WL()
 end
@@ -293,21 +371,24 @@ Game.AddCommand("cl_report", "生成诊断报告到 cl_report.txt", function()
 
     local content = table.concat(lines, "\n")
 
-    -- 候选路径：先试沙箱外容易找的位置
+    -- 候选路径：模组目录优先（LuaCs 沙箱允许写模组目录，其它位置多半被拦）
+    local modTxt = (MOD_PATH ~= "" and MOD_PATH or "LocalMods/XsCore/") .. "cl_report.txt"
     local paths = {
-        -- 1. 桌面（最方便你找到）
+        -- 1. 模组目录（沙箱内，必成）
+        modTxt,
+        -- 2. 桌面
         Safe(function()
             local d = System.Environment.GetFolderPath(System.Environment.SpecialFolder.Desktop)
             return d .. "\\cl_report.txt"
         end, nil),
-        -- 2. 我的文档
+        -- 3. 我的文档
         Safe(function()
             local d = System.Environment.GetFolderPath(System.Environment.SpecialFolder.MyDocuments)
             return d .. "\\cl_report.txt"
         end, nil),
-        -- 3. 游戏目录
+        -- 4. 游戏目录
         Safe(function() return System.AppDomain.CurrentDomain.BaseDirectory .. "cl_report.txt" end, nil),
-        -- 4. 当前工作目录
+        -- 5. 当前工作目录
         "cl_report.txt",
     }
 
@@ -333,4 +414,36 @@ Game.AddCommand("cl_report", "生成诊断报告到 cl_report.txt", function()
     print("  行数: " .. #lines)
     print("========================================")
     print("")
+end)
+
+---------------------------------------------------------------------
+-- cl_fps：直接打印当前帧率，用于光照/特效/画质开关前后的对比
+---------------------------------------------------------------------
+Game.AddCommand("cl_fps", "显示最近记录的帧率（读自诊断日志，最多延迟 30 秒）", function()
+    -- LuaCs 不导出 GameMain 静态类，只能从 C# 侧写的日志里读
+    local log = Safe(function() return System.IO.File.ReadAllText(MOD_PATH .. "StatusThrottle_diag.log") end, nil)
+    if not log then log = Safe(function() return File.Read(MOD_PATH .. "StatusThrottle_diag.log") end, nil) end
+
+    if not log then
+        print("[cl_fps] 读不到 StatusThrottle_diag.log")
+        print("  请确认 XsStatusThrottle 已加载（控制台搜 [XsStatusThrottle] 已加载）")
+        return
+    end
+
+    local last, prev
+    for line in log:gmatch("[^\r\n]+") do
+        if line:find("帧率 |", 1, true) then prev = last; last = line end
+    end
+
+    if not last then
+        print("[cl_fps] 日志里还没有帧率记录（游戏跑满 30 秒后才会写第一条）")
+        return
+    end
+
+    print("[cl_fps] 最近记录的帧率：")
+    if prev then print("  上一条: " .. prev) end
+    print("  最新  : " .. last)
+    print("")
+    print("  对比方法：改画质/光照后等 30 秒以上，再敲一次 cl_fps")
+    print("  更快的办法：设置 → 图形 → 打开「显示帧率」，屏幕角落会实时显示")
 end)
