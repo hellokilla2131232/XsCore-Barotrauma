@@ -83,7 +83,7 @@ C# 开关关掉的话，三个插件不会编译，剩下的只有 Lua 那部分
 
 ## 两档节流模式
 
-状态效果节流有两档，在 `ESC → 设置 → 模组 → XsCore · AI LOD` 里选，也可以直接改 `AILod.cfg`：
+状态效果节流有两档，在 `ESC → 设置 → 模组` 下的 **XsCore · AI LOD** 里选，也可以直接改 `AILod.cfg`：
 
 | 档位 | `statusMode` | 拦什么 | 拦截率 | 兼容性 |
 |---|---|---|---|---|
@@ -118,6 +118,30 @@ C# 开关关掉的话，三个插件不会编译，剩下的只有 Lua 那部分
 ### XsCore 是唯一包
 
 不装任何附属补丁。Barotraumatic 之类的怪物 mod 漏写 `interval` 的 `type="Always"` 效果，全部由 `StatusThrottlePlugin` 在代码层统一兜住——BT 里有 194 处这样写，覆盖范围远超逐个改 XML 的做法，而且不会因为 mod 更新而失效。
+
+## 诊断日志
+
+卡顿时有日志可查，但不希望平时占空间。用 `diag` 三档控制（在 **XsCore · 高级** 面板里勾「详细诊断日志」，或直接改 `AILod.cfg`）：
+
+| `diag` | 内容 | 日志量 |
+|---|---|---|
+| `0` | 关闭 | 只有启动行 |
+| **`1`（默认）** | 卡顿帧 + 归因 + 事件 + 30 秒摘要 | 约 18 KB/分钟 |
+| `2` | 上面全部 + 帧分解 / 类型 TOP / 引擎内部分解 / 物品清册 | 约 110 KB/分钟 |
+
+日志位置：`LocalMods\XsCore\StatusThrottle_diag.log` 与 `AILod_diag.log`。**上限分别是 2 MB 和 1 MB，超了自动截断重建**，不会写爆磁盘。
+
+报问题时把这两个日志发出来，`diag=1` 的信息量已经够定位大多数问题。
+
+### 引擎性能快照
+
+每 30 秒输出一行，直接读引擎自己的 `PerformanceCounter`（它在 `GameScreen.Update/Draw` 里已经用 `Stopwatch` 分段计时）：
+
+```
+引擎性能 | Update=14.64, U:Character=3.67, U:MapEntity:Items=6.96, U:Physics=0.71, Draw=3.77, D:Map:Lighting=0.73
+```
+
+比看 FPS 准确 —— 帧率会被 GPU 和等待时间污染，这个数字只反映 CPU 侧各阶段的真实耗时。
 
 ## 命令
 
@@ -192,6 +216,7 @@ XsCore 1.1.0 之前发过一个 `XsBtFix`（整份复制 BT 的 `bt_stalker.xml`
 |---|---|
 | **GetItems 缓存共享 List** | 下游若写入会互相污染；当前 `FindTargetItem` 只读，安全 |
 | **AILod 跳过 Update** | 1.15 的签名是 `Update(float, Camera)`，跳过会连带跳过其中的相机相关分支；只跳「远场 + 闲置 + 不动」的单位 |
+| **AILod 在 1.2.0 及之前从未生效** | patch 挂在了 `Character.Update` 基类上，而 AI 实际执行的是 `AICharacter.Update` 覆写方法。1.3.0 才修好，所以升级后 AI 降频会第一次真正开始工作（实测跳过率 93%）。觉得 AI 反应变迟钝就把「启用 AILod」关掉 |
 | **C# 插件失败不报错到界面** | 编译失败只写日志，看不到就说没生效 |
 | **cl_status 的 C# 栏是间接指标** | 插件是编译进 DLL 的静态类，Lua 查不到实例，只能看启动日志 |
 
