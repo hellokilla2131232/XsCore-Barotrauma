@@ -6,7 +6,7 @@
 [![Release](https://img.shields.io/github/v/release/hellokilla2131232/XsCore-Barotrauma)](https://github.com/hellokilla2131232/XsCore-Barotrauma/releases)
 
 > 面向《潜渊症》的纯优化模组，专门解决「AI 交战时卡顿」。
-> 模组版本：**1.2.0** ｜ 适配游戏：**1.15.33.2**
+> 模组版本：**1.3.0** ｜ 适配游戏：**1.15.33.2**
 > 唯一前提：**LuaCs 的 C# 脚本开关必须打开**
 
 **下载地址**：<https://github.com/hellokilla2131232/XsCore-Barotrauma/releases/latest>
@@ -81,15 +81,14 @@ C# 开关关掉的话，三个插件不会编译，剩下的只有 Lua 那部分
 
 改完重启服务器生效。单人游玩不受影响。
 
-## 三档节流模式
+## 两档节流模式
 
-状态效果节流有三档，在 `ESC → 设置 → 模组 → XsCore · AI LOD` 里选，也可以直接改 `AILod.cfg`：
+状态效果节流有两档，在 `ESC → 设置 → 模组 → XsCore · AI LOD` 里选，也可以直接改 `AILod.cfg`：
 
 | 档位 | `statusMode` | 拦什么 | 拦截率 | 兼容性 |
 |---|---|---|---|---|
 | **安全**（默认） | `safe` | 只拦 `type=Always` | 14.8% | 任何 mod 都不会坏 |
 | **中等** | `medium` | `Always` + `OnActive`，排除 30 类关键设备 | **35%** | 实测功能完整 |
-| **实验性** | `aggressive` | 除一次性事件外全拦 | 88% | 反应堆/泵/手电/潜水服会失效 |
 
 **为什么不能全拦**：`OnWearing` / `OnContaining` / `OnInserted` 是「状态持续生效」，性质等同 `Always`。节流后潜水服的 `-50% 减伤` 会在两次应用之间的空档失效，反应堆的燃料检测会失联。
 
@@ -102,25 +101,6 @@ C# 开关关掉的话，三个插件不会编译，剩下的只有 Lua 那部分
 生命维持   oxygen vent scrubber
 穿戴装备   divingsuit diving suit armor armour helmet epsuit epsp scavbody
 ```
-
-## 物品时间片分散（实验性）
-
-前哨站场景 `Item.Update` 实测可达 **60,000 次/秒**，且战斗时集中在少数几帧形成尖峰。
-
-按 `Item.ID` 哈希分桶，每帧只跑一桶；跳过时累积 `deltaTime`，轮到时一次性补齐——**逻辑时间连续，行为等价**。
-
-```ini
-itemSpread=0        # 0=关闭  2/4/8/16=桶数
-```
-
-实测效果（AA CQB 场景）：
-
-| 配置 | 帧率波动 | 体感 |
-|---|---|---|
-| `itemSpread=0` | 38.3 | 会突然卡顿 |
-| `itemSpread=4` | **5.9** | 稳定，不卡顿 |
-
-**这是「削峰」不是「提均值」** —— 牺牲平均帧率换帧时间稳定。对操作手感有帮助，对画面流畅度没有。
 
 ## 包含什么
 

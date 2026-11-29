@@ -51,23 +51,32 @@ local CFG_PATH = GetCfgPath()
 local CFG_FILE = CFG_PATH
 
 local defaults = {
-    farRadius    = 2000,
-    idleInterval = 0.25,
-    enabled      = true,
-    combatAuto   = true,    -- 战斗时自动缩小远场半径
-    statusMode   = "safe",  -- StatusEffect 节流强度：safe / medium / aggressive
+    farRadius      = 2000,
+    idleInterval   = 0.25,
+    enabled        = true,
+    combatAuto     = true,    -- 战斗时自动缩小远场半径
+    statusMode     = "safe",  -- StatusEffect 节流强度：safe / medium（默认 safe，可在面板切）
+    targetInterval = 3,       -- 目标重算间隔（帧），1=每帧
+    itemsCacheTtl  = 0.50,    -- 物品表缓存 TTL（秒）
+    behaviorExempt = 1,       -- 1=可手持/武器/引信 的效果不节流
+    payloadExempt  = 1,       -- 1=带伤害/爆炸的效果不节流
+    itemSpread     = 0,       -- 物品时间片分散：0=关 2/4/8/16
+    itemSpreadAccum = 0,      -- 1=累积 deltaTime 0=不累积
+    modAttrib      = 0,       -- 1=启用模组级耗时归因（排查用）
+    diag           = 1,       -- 诊断等级 0=关 1=基础(默认) 2=全量(仅排查，日志量大幅增加)
 }
 
 -- statusMode 合法值（顺序即显示顺序）
 local STATUS_MODES = {
     { key = "safe",         label = "安全（只拦 Always，兼容所有 mod）" },
     { key = "medium",       label = "中等（排除反应堆/泵/照明/门）" },
-    { key = "aggressive",   label = "[实验性] 全拦（可能坏功能，默认不建议）" },
 }
 
 -- 滑块范围
 local DIST_MIN, DIST_MAX = 1000, 12000
 local IV_MIN,   IV_MAX   = 0.1,  2.0
+local TI_MIN,   TI_MAX   = 1,    12      -- 目标重算间隔（帧）
+local TTL_MIN,  TTL_MAX  = 0.1,  3.0     -- 物品表缓存 TTL（秒）
 
 -- 建议范围（写进小贴士）
 local DIST_SUGGEST = "1500 ~ 3000"
@@ -77,31 +86,50 @@ local cfg = {}
 local _saveLogged = false
 
 -- ---------- 接入 C# 的 AILodPlugin（直改内存字段，不依赖文件） ----------
--- LuaUserData.CreateStatic 不需要预先 RegisterType，只要类型存在就能拿到静态访问器
+-- 注意时序：Lua autorun 的执行早于 C# 插件类型注册，第一次绑定时类型往往还不存在。
+-- 原来只试一次就放弃 → 面板永远退化成「只读 cfg」，控制台一路红字。
+-- 这里改成：失败就逐帧重试，最多 600 帧（约 10 秒），成功即解绑。
 local AILodCs = nil
-do
-    -- 第一步：直接 CreateStatic
+
+local function TryBindAILod()
+    -- 第一步：直接 CreateStatic（类型已注册时最快）
     local ok, v = pcall(function()
         return LuaUserData.CreateStatic("XsCore.AILodPlugin")
     end)
-    if ok and v ~= nil then
-        AILodCs = v
-        print("[AILod] C# 接入成功（CreateStatic）")
-    else
-        print("[AILod] CreateStatic 失败: " .. tostring(v))
+    if ok and v ~= nil then return v end
 
-        -- 第二步：先 RegisterType 再 CreateStatic
-        local ok2, err2 = pcall(function()
-            LuaUserData.RegisterType("XsCore.AILodPlugin")
-            return LuaUserData.CreateStatic("XsCore.AILodPlugin")
+    -- 第二步：先 RegisterType 再 CreateStatic
+    local ok2, v2 = pcall(function()
+        LuaUserData.RegisterType("XsCore.AILodPlugin")
+        return LuaUserData.CreateStatic("XsCore.AILodPlugin")
+    end)
+    if ok2 and v2 ~= nil then return v2 end
+
+    return nil, (v2 ~= nil and v2 or v)
+end
+
+do
+    local bound, err = TryBindAILod()
+    if bound ~= nil then
+        AILodCs = bound
+        print("[AILod] C# 接入成功")
+    else
+        print("[AILod] C# 尚未就绪（" .. tostring(err) .. "）→ 逐帧重试")
+        local tries = 0
+        Hook.Add("think", "XsAILodBindCs", function()
+            tries = tries + 1
+            local got = TryBindAILod()
+            if got ~= nil then
+                AILodCs = got
+                print("[AILod] C# 接入成功（第 " .. tries .. " 次重试）")
+                Hook.Remove("think", "XsAILodBindCs")
+                return
+            end
+            if tries >= 600 then
+                print("[AILod] 重试 600 次仍失败 → 只靠 AILod.cfg 文件（需手动编辑）")
+                Hook.Remove("think", "XsAILodBindCs")
+            end
         end)
-        if ok2 and err2 ~= nil then
-            AILodCs = err2
-            print("[AILod] C# 接入成功（RegisterType 后 CreateStatic）")
-        else
-            print("[AILod] RegisterType 也失败: " .. tostring(err2))
-            print("[AILod] 将只靠 AILod.cfg 文件（需手动编辑）")
-        end
     end
 end
 
@@ -203,7 +231,11 @@ local function SaveCfg()
     local written = {}
 
     -- 1) 已知字段按固定顺序写，保证文件可读性
-    local order = { "farRadius", "idleInterval", "enabled", "combatAuto", "statusMode" }
+    local order = {
+        "farRadius", "idleInterval", "enabled", "combatAuto", "statusMode",
+        "targetInterval", "itemsCacheTtl", "behaviorExempt", "payloadExempt",
+        "itemSpread", "itemSpreadAccum", "modAttrib", "diag",
+    }
     for _, k in ipairs(order) do
         if cfg[k] ~= nil then
             lines[#lines + 1] = string.format("%s=%s", k, tostring(cfg[k]))
@@ -315,11 +347,9 @@ local function BuildPanel()
             end, tostring(cfg.statusMode or "safe") == m.key)
         end
 
-        GUI.TextBlock(GUI.RectTransform(Vector2(1, 0.07), rt),
+        GUI.TextBlock(GUI.RectTransform(Vector2(1, 0.06), rt),
             "安全 = 只拦 type=Always，任何 mod 都不会坏（默认，推荐）\n" ..
-            "中等 = 多拦 OnActive，但排除反应堆/泵/照明/门/潜水服等 30 类设备\n" ..
-            "[实验性] = 除一次性事件外全拦。实测能让 AA CQB 从 15 帧到 60 帧，\n" ..
-            "            但反应堆不发电、泵停转、手电不亮、潜水服减伤失效。仅供测帧率，默认不要开。",
+            "中等 = 多拦 OnActive，但排除反应堆/泵/照明/门/潜水服等 30 类设备（拦截率约 35%）",
             nil, nil)
 
         -------------------------------------------------------------
@@ -441,89 +471,110 @@ end
 do
     local ok, err = pcall(BuildPanel)
     if ok then
-        print("[AILod] 面板已注册（ESC 菜单里会出现 XsCore · AI LOD）")
+        print("[AILod] 面板已注册（ESC 菜单：XsCore · AI LOD / XsCore · 高级）")
     else
         print("[AILod] !! 面板注册失败: " .. tostring(err))
     end
 end
-
----------------------------------------------------------------------
--- 优化说明面板：做了什么 / 当前什么状态 / 怎么调，一次说清
----------------------------------------------------------------------
-local function BuildAboutPanel()
+local function BuildAdvancedPanel()
     if not _G.easySettings then return end
 
-    easySettings.AddMenu("XsCore · 优化说明", function (frame)
+    easySettings.AddMenu("XsCore · 高级", function (frame)
         local list = easySettings.BasicList(frame, Vector2(0.72, 0.85))
         local content = list.Content
         local rt = content.RectTransform
 
-        local function H(t)  GUI.TextBlock(GUI.RectTransform(Vector2(1, 0.05), rt), t, nil, nil) end
-        local function T(t)  GUI.TextBlock(GUI.RectTransform(Vector2(1, 0.042), rt), t, nil, nil) end
-        local function G()   GUI.TextBlock(GUI.RectTransform(Vector2(1, 0.02), rt), "", nil, nil) end
+        local function T(t, h)
+            GUI.TextBlock(GUI.RectTransform(Vector2(1, h or 0.04), rt), t, nil, nil)
+        end
 
-        H("XsCore 做了什么")
-        T("不改数值、不删单位、不动贴图音效。")
-        T("只在引擎调用层拦掉「同一件事被每帧重复做」的部分。")
-        G()
+        -- 矮版勾选框：0.10 高（easySettings 默认 0.20 太占地方）
+        local function MiniTick(text, cb, state)
+            local tb = GUI.TickBox(GUI.RectTransform(Vector2(1, 0.10), rt), text)
+            tb.Selected = state
+            tb.OnSelected = function ()
+                cb(tb.State == GUIComponent.ComponentState.Selected)
+            end
+            return tb
+        end
 
-        H("— C# 层（三个插件）—")
-        T("① AI 距离分级：远场闲置 AI 的 Update 从每帧降到 " .. tostring(cfg.idleInterval) .. " 秒一次")
-        T("    远场半径 " .. tostring(math.floor(cfg.farRadius)) .. " px，实测跳过率 92~94%")
-        T("② 战斗自适应：" .. (cfg.combatAuto and "开（交战时远场自动缩到 25%）" or "关"))
-        T("③ 目标选择节流：EnemyAIController.UpdateTargets 每 3 帧一次，跳过率 66.7%")
-        G()
+        -------------------------------------------------------------
+        -- 目标重算间隔
+        -------------------------------------------------------------
+        T("目标重算间隔（帧）—— 敌人多久重新扫一次目标", 0.05)
 
-        H("④ 状态效果节流 —— 当前模式：" .. tostring(cfg.statusMode or "safe"))
-        T("    safe       只拦 type=Always，任何 mod 都不会坏（默认）")
-        T("    medium     多拦 OnActive，但排除反应堆/泵/照明/门/潜水服等 30 类设备")
-        T("    aggressive 除一次性事件外全拦（实验性，会让设备失效）")
-        G()
+        local tiSlider
+        -- fromSlider=true 时不回写 BarScrollValue，否则拖动会被强行拉回 → 感觉拖不动
+        local function ApplyTi(v, fromSlider)
+            v = Clamp(math.floor((tonumber(v) or 3) + 0.5), TI_MIN, TI_MAX)
+            cfg.targetInterval = v
+            if not fromSlider and tiSlider then tiSlider.BarScrollValue = v end
+            SaveCfg()
+        end
 
-        H("⑤ 物品时间片分散 —— itemSpread = " .. tostring(cfg.itemSpread or 0))
-        T("    把物品按 ID 分成 N 桶，每帧只跑一桶")
-        T("    跳过时累积时间，轮到时一次性补齐，逻辑等价")
-        T("    0=关闭  2/4/8/16=桶数。实测帧率波动从 38 降到 6")
-        G()
+        tiSlider = easySettings.Slider(content, TI_MIN, TI_MAX, function (v)
+            ApplyTi(v, true)
+        end, cfg.targetInterval or 3)
 
-        H("⑥ 物品表缓存")
-        T("    Submarine.GetItems 按船缓存 0.5 秒，所有 AI 共享（实测命中 63~84%）")
-        G()
+        T(string.format("当前 %d 帧    │    1 = 每帧（不省）   3 = 省 66%%   6 = 省 83%%",
+            cfg.targetInterval or 3), 0.04)
 
-        H("— Lua 层 —")
-        T("· 战斗感知（xsperffix）：参战角色插进优先队列，检测到 Performance Fix 自动进兼容模式")
-        T("· 光照感知（XsLight）：只影响人类 AI，本地生物保持无限")
-        G()
+        -------------------------------------------------------------
+        -- 物品表缓存 TTL
+        -------------------------------------------------------------
+        T("物品表缓存 TTL（秒）—— AI 记「附近有什么」的有效期", 0.05)
 
-        H("— 命令 —")
-        T("cl_status     一键体检（Lua 层 / C# 层 / 运行时三栏）")
-        T("cl_report     诊断报告 → LocalMods/XsCore/cl_report.txt")
-        T("cl_perf       帧时间统计（采样 600 帧）")
-        T("cl_fps        读日志里最近一次帧率记录")
-        G()
+        local ttlSlider
+        local function ApplyTtl(v, fromSlider)
+            v = Clamp(tonumber(v) or 0.5, TTL_MIN, TTL_MAX)
+            v = math.floor(v * 100 + 0.5) / 100
+            cfg.itemsCacheTtl = v
+            if not fromSlider and ttlSlider then ttlSlider.BarScrollValue = v end
+            SaveCfg()
+        end
 
-        H("— 硬件参考 —")
-        T("Barotrauma 是单线程重负载，帧率主要看 CPU 单核性能。")
-        T("i5-6300HQ 这一档：前哨站 30~45、战斗 20~35 属于正常范围。")
-        T("本模组能做的是「削掉尖峰」，不是「突破硬件天花板」。")
-        G()
+        ttlSlider = easySettings.Slider(content, TTL_MIN, TTL_MAX, function (v)
+            ApplyTtl(v, true)
+        end, cfg.itemsCacheTtl or 0.5)
 
-        H("— 配置文件 —")
-        T("LocalMods/XsCore/AILod.cfg")
-        T("改完 5 秒内自动热重载（statusMode / itemSpread 需重启）")
+        T(string.format("当前 %.2f 秒    │    建议 0.20 ~ 1.00（记忆不需要快，行为才需要）",
+            cfg.itemsCacheTtl or 0.5), 0.04)
+
+        -------------------------------------------------------------
+        -- 豁免开关
+        -------------------------------------------------------------
+        MiniTick("可手持 / 武器 / 引信 的效果不节流", function (state)
+            cfg.behaviorExempt = state and 1 or 0
+            SaveCfg()
+        end, (cfg.behaviorExempt or 1) ~= 0)
+
+        MiniTick("带伤害 / 爆炸 的效果不节流", function (state)
+            cfg.payloadExempt = state and 1 or 0
+            SaveCfg()
+        end, (cfg.payloadExempt or 1) ~= 0)
+
+        MiniTick("模组耗时归因（排查用，平时关）", function (state)
+            cfg.modAttrib = state and 1 or 0
+            SaveCfg()
+        end, (cfg.modAttrib or 0) ~= 0)
+
+        MiniTick("详细诊断日志（报问题时开）", function (state)
+            cfg.diag = state and 2 or 1
+            SaveCfg()
+        end, (cfg.diag or 1) >= 2)
     end)
 end
 
 do
-    local ok, err = pcall(BuildAboutPanel)
+    local ok, err = pcall(BuildAdvancedPanel)
     if ok then
-        print("[AILod] 说明面板已注册（XsCore · 优化说明）")
+        print("[AILod] 高级面板已注册（XsCore · 高级）")
     else
-        print("[AILod] !! 说明面板注册失败: " .. tostring(err))
+        print("[AILod] !! 高级面板注册失败: " .. tostring(err))
     end
 end
 
--- 启动时把已有配置推给 C#
+-- 启动时把已有配置推给 C#（C# 侧未被 LuaCs 注册时退回配置文件热重载）
 do
     if AILodCs then
         local ok = pcall(PushToCs)
@@ -531,7 +582,7 @@ do
             print("[AILod] 已把当前配置推给 C#")
         end
     else
-        print("[AILod] C# AILodPlugin 未接入（只靠配置文件）")
+        print("[AILod] C# AILodPlugin 未接入（走配置文件 + 5 秒热重载）")
     end
 end
 
@@ -580,7 +631,7 @@ local function ShowStatus()
     print("    cl_ailod on / off       开关")
     print("    cl_ailod reload         重读配置文件")
     print("    cl_ailod reset          恢复默认")
-    print("  或按 ESC 用「XsCore · AI LOD」面板调")
+    print("  或按 ESC 用「XsCore · AI LOD」/「XsCore · 高级」面板调")
     print("========================================")
     print("")
 end

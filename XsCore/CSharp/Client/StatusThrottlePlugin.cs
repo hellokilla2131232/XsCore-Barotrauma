@@ -80,6 +80,249 @@ namespace XsStatusThrottle
         private static readonly Dictionary<StatusEffect, float> _lastRun = new Dictionary<StatusEffect, float>();
         private static readonly Stopwatch _clock = Stopwatch.StartNew();
 
+        // ---------- 计时器/资源型效果豁免 ----------
+        // 实测根因（2026-11-30）：手雷引信是
+        //   <StatusEffect type="OnActive" targettype="This" Condition="-24">
+        // 由 ItemComponent.Update → ApplyStatusEffects(OnActive, deltaTime) 每帧推进，
+        // 靠 condition 每秒 -24 归零触发 OnBroken 爆炸。
+        // 一旦按 _throttle（默认 1.0 秒）放行，每秒 60 次的 deltaTime 只留下 1 份，
+        // 等效计时变慢 60 倍：4 秒引信变 4 分钟 → 丢出去就是不炸。
+        // 凡是会连续改 condition / charge 的效果（引信、电池、燃料、激光充能）一律放行。
+        private static readonly Dictionary<StatusEffect, bool> _timerEffectCache = new Dictionary<StatusEffect, bool>();
+        private static FieldInfo _propertyEffectsField;
+        private static long _timerExempt;
+
+        private static bool ChangesConditionOrCharge(StatusEffect se)
+        {
+            if (se == null) return false;
+            bool cached;
+            if (_timerEffectCache.TryGetValue(se, out cached)) return cached;
+
+            bool result = false;
+            try
+            {
+                // ① 引擎自带判定：会改变耐久的效果（引信、腐蚀、自修复）
+                if (se.ReducesItemCondition() || se.IncreasesItemCondition()) result = true;
+
+                // ② 充能类：PropertyEffects 里出现 charge / fuel / usecondition
+                if (!result)
+                {
+                    if (_propertyEffectsField == null)
+                    {
+                        _propertyEffectsField = typeof(StatusEffect).GetField("PropertyEffects",
+                            BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+                    }
+                    if (_propertyEffectsField != null)
+                    {
+                        var arr = _propertyEffectsField.GetValue(se) as System.Collections.IEnumerable;
+                        if (arr != null)
+                        {
+                            foreach (object t in arr)
+                            {
+                                if (t == null) continue;
+                                var f = t.GetType().GetField("Item1");   // ValueTuple<Identifier, object> 的键
+                                if (f == null) continue;
+                                object pn = f.GetValue(t);
+                                if (pn == null) continue;
+                                string name = pn.ToString().ToLowerInvariant();
+                                if (name == "condition" || name == "charge" || name == "usecondition" || name == "fuel")
+                                {
+                                    result = true;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            catch { }
+
+            if (_timerEffectCache.Count > 4000) _timerEffectCache.Clear();
+            _timerEffectCache[se] = result;
+            return result;
+        }
+
+        // ---------- 行为豁免：按「组件能力」判定，不看注册名 ----------
+        // 判据来自鹰桑的「方法标记」思路：只要对象上存在某种组件/方法，就自动获得豁免权限。
+        // 这比维护关键词表靠谱 —— 实测 scp_ak74m 里根本没有 "rifle" 子串，
+        // 而模组注册名前缀（scp_ / sgt_ / ek_ / azf_ / hk416…）毫无规律。
+        // 判据：物品挂了「可手持（含 Throwable）/ 任何以 Weapon 结尾的组件 / 弹丸 / 引信 / 推进器」
+        //      → 它的效果一律按「行为」处理，永不节流。
+        //      这些物品的每帧状态就是游戏行为本身：射速、投掷、引信、推进姿态。
+        private static bool _behaviorExemptOn = true;
+        private static readonly Dictionary<string, bool> _behaviorPrefabCache = new Dictionary<string, bool>();
+        private static readonly HashSet<string> _behaviorPrefabSeen = new HashSet<string>();
+        private static long _behaviorExempt;
+
+        private static bool IsBehaviorEntity(Entity entity)
+        {
+            var item = entity as Item;
+            if (item == null || item.Prefab == null) return false;
+
+            string id;
+            try { id = item.Prefab.Identifier.ToString(); }
+            catch { return false; }
+            if (string.IsNullOrEmpty(id)) return false;
+
+            // 正在移动的物品一律不节流：物理速度不为零说明它被推动/搬运/弹射，
+            // 这时候任何「按帧累积」的效果都必须连续执行，否则表现为「慢速漂移」。
+            try
+            {
+                var body = item.body;
+                if (body != null)
+                {
+                    var lv = body.LinearVelocity;
+                    if (Math.Abs(lv.X) > 0.15f || Math.Abs(lv.Y) > 0.15f) return true;
+                }
+            }
+            catch { }
+
+            bool cached;
+            if (_behaviorPrefabCache.TryGetValue(id, out cached)) return cached;
+
+            bool result = false;
+            try
+            {
+                if (item.Components != null)
+                {
+                    for (int i = 0; i < item.Components.Count; i++)
+                    {
+                        var comp = item.Components[i];
+                        if (comp == null) continue;
+                        if (comp is Barotrauma.Items.Components.Holdable) { result = true; break; }
+                        string cn = comp.GetType().Name;
+                        if (cn.EndsWith("Weapon", StringComparison.Ordinal)) { result = true; break; }
+                        // Turret：炮台转动/瞄准/装弹全靠 StatusEffect 驱动，被节流就是「抽抽」
+                        // ItemContainer：装弹器/弹匣类，装填动作是状态效果
+                        // Engine / Pump：推进与注排水，需要连续响应
+                        // MotionSensor / Sonar：检测类，采样间隔被拉长就失灵
+                        if (cn == "Projectile" || cn == "Propulsion" || cn == "TriggerComponent"
+                            || cn == "Turret" || cn == "ItemContainer" || cn == "Engine"
+                            || cn == "Pump" || cn == "MotionSensor" || cn == "Sonar"
+                            || cn == "Reactor" || cn == "Steering")
+                        {
+                            result = true;
+                            break;
+                        }
+                    }
+                }
+            }
+            catch { }
+
+            if (_behaviorPrefabCache.Count > 4000) _behaviorPrefabCache.Clear();
+            _behaviorPrefabCache[id] = result;
+            if (result && _behaviorPrefabSeen.Count < 300) _behaviorPrefabSeen.Add(id);
+            else if (!result) TallyComponents(item);
+            return result;
+        }
+
+        // ---------- 未知组件统计：让「适配漏了什么」自己冒出来 ----------
+        // 每判定一个 prefab，把它的组件类型名记一笔。30 秒打一次 TOP，人工一眼就能看出
+        // 哪个 mod 用了我们没预料到的组件（例如自定义引爆器、重力井）。
+        private static readonly Dictionary<string, long> _compTypeTally = new Dictionary<string, long>();
+
+        // ---------- 物品清册：类型 → 组件清单 → 实例数 ----------
+        // 目的：给「反向白名单」提供依据 —— 先看清全场有哪些物品类型、各挂了什么组件，
+        // 再决定哪些必须每帧更新（化学/声波/传感器/炮弹），哪些可以直接跳过。
+        private static bool[] _profiledById;   // 65536，标记该 Item.ID 是否已做过清册
+        private static readonly Dictionary<Identifier, string> _prefabComps
+            = new Dictionary<Identifier, string>(512);
+        private static readonly Dictionary<Identifier, long> _prefabInstances
+            = new Dictionary<Identifier, long>(512);
+        private static readonly Dictionary<Identifier, long> _prefabUpdates
+            = new Dictionary<Identifier, long>(512);
+
+        /// <summary>每个 Prefab 的首次实例进来时记一次组件清单，后续只累加实例数。</summary>
+        private static void ProfilePrefab(Item item)
+        {
+            try
+            {
+                if (item == null || item.Prefab == null) return;
+                Identifier key = item.Prefab.Identifier;
+
+                long n;
+                if (_prefabInstances.TryGetValue(key, out n))
+                {
+                    _prefabInstances[key] = n + 1;
+                    return;
+                }
+                if (_prefabComps.Count >= 800) return;   // 上限保护
+
+                var sb = new System.Text.StringBuilder(96);
+                if (item.Components != null)
+                {
+                    for (int i = 0; i < item.Components.Count && i < 12; i++)
+                    {
+                        var c = item.Components[i];
+                        if (c == null) continue;
+                        string cn = c.GetType().Name;
+                        if (cn == "ItemComponent") continue;
+                        if (cn.Length > 20) cn = cn.Substring(0, 20);
+                        if (sb.Length > 0) sb.Append(',');
+                        sb.Append(cn);
+                    }
+                }
+                _prefabComps[key] = sb.Length == 0 ? "(裸)" : sb.ToString();
+                _prefabInstances[key] = 1;
+            }
+            catch { }
+        }
+
+        private static void TallyComponents(Item item)
+        {
+            try
+            {
+                if (item.Components == null) return;
+                for (int i = 0; i < item.Components.Count; i++)
+                {
+                    var c = item.Components[i];
+                    if (c == null) continue;
+                    string cn = c.GetType().Name;
+                    if (cn == "ItemComponent") continue;      // 裸组件没信息量
+                    long v;
+                    _compTypeTally.TryGetValue(cn, out v);
+                    if (_compTypeTally.Count < 400 || v > 0) _compTypeTally[cn] = v + 1;
+                }
+            }
+            catch { }
+        }
+
+        // ---------- 载荷豁免（L3/L4）：Affliction 与 Explosion ----------
+        // 这两类同样是「按帧累积」的物理量：mod 的「每秒中毒 / 燃烧 / 辐射 / 腐蚀」
+        // 全靠每帧 Apply 累加，被节流就是慢 60 倍 —— 和手雷引信是同一类 bug，
+        // 只是症状不显眼（表现为「伤害怎么这么低」「毒气没反应」）。
+        private static bool _payloadExemptOn = true;
+        private static readonly Dictionary<StatusEffect, bool> _payloadCache = new Dictionary<StatusEffect, bool>();
+        private static long _payloadExempt;
+
+        private static bool HasStatefulPayload(StatusEffect se)
+        {
+            if (se == null) return false;
+            bool cached;
+            if (_payloadCache.TryGetValue(se, out cached)) return cached;
+
+            bool result = false;
+            try
+            {
+                var affs = se.Afflictions;
+                if (affs != null && affs.Count > 0) result = true;
+
+                if (!result)
+                {
+                    var exps = se.Explosions;
+                    if (exps != null)
+                    {
+                        foreach (var e in exps) { if (e != null) { result = true; break; } }
+                    }
+                }
+            }
+            catch { }
+
+            if (_payloadCache.Count > 4000) _payloadCache.Clear();
+            _payloadCache[se] = result;
+            return result;
+        }
+
         private static int _patchedCount;
         private static long _calls;
         private static long _blocked;
@@ -122,6 +365,8 @@ namespace XsStatusThrottle
             PatchNearby();
             PatchAffliction();
             PatchItemHull();
+            PatchPerfTrace();
+            PatchModAttrib();
             LuaCsLogger.Log(string.Format(
                 "[XsStatusThrottle] 已加载 | interval={0} | type={1} | 已 patch {2} 个 Apply 重载 | 模式={3}({4}) | 长间隔放行阈值 {5:F2}s | 节流 {6:F2}s",
                 _intervalField != null ? _intervalField.Name : "NULL",
@@ -150,14 +395,58 @@ namespace XsStatusThrottle
             }
         }
 
+        // ---------- 诊断等级 ----------
+        // 0 = 关闭（只写启动行）
+        // 1 = 基础（卡顿帧 + 归因 + 事件 + 30 秒摘要）—— 二测默认，测试者报问题时有用
+        // 2 = 全量（含所有调查探针：帧分解/类型TOP/EventMgr/Lua/Light/物品清册…）
+        // 用 2 会明显增加日志量与磁盘 IO，只在排查时开。
+        private static int _diagLevel = 1;
+
+        // 日志超过这个大小就截断重来，防止长会话写爆磁盘
+        private const long DiagMaxBytes = 2L * 1024 * 1024;   // 2 MB
+        private static long _diagBytes = -1;
+
         private static void Diag(string msg)
+        {
+            if (_diagLevel < 1) return;
+            DiagWrite(msg);
+        }
+
+        /// <summary>只在诊断等级 2 时输出（调查用探针，普通玩家不需要）。</summary>
+        private static void Diag2(string msg)
+        {
+            if (_diagLevel < 2) return;
+            DiagWrite(msg);
+        }
+
+        private static void DiagWrite(string msg)
         {
             if (string.IsNullOrEmpty(_diagPath)) return;
             try
             {
-                File.AppendAllText(_diagPath,
-                    string.Format("[{0}] {1}{2}", DateTime.Now.ToString("HH:mm:ss"), msg, Environment.NewLine),
-                    new UTF8Encoding(false));
+                if (_diagBytes < 0)
+                {
+                    try { _diagBytes = File.Exists(_diagPath) ? new FileInfo(_diagPath).Length : 0; }
+                    catch { _diagBytes = 0; }
+                }
+
+                string line = string.Format("[{0}] {1}{2}",
+                    DateTime.Now.ToString("HH:mm:ss"), msg, Environment.NewLine);
+
+                if (_diagBytes > DiagMaxBytes)
+                {
+                    // 超限：整体重写，只留这一行，避免无限增长
+                    File.WriteAllText(_diagPath,
+                        string.Format("[{0}] === 日志达到 {1:N0} 字节，已截断重建 ==={2}",
+                            DateTime.Now.ToString("HH:mm:ss"), DiagMaxBytes, Environment.NewLine)
+                        + line,
+                        new UTF8Encoding(false));
+                    _diagBytes = line.Length;
+                    return;
+                }
+
+                File.AppendAllText(_diagPath, line, new UTF8Encoding(false));
+                _diagBytes += line.Length;
             }
             catch { }
         }
@@ -180,18 +469,18 @@ namespace XsStatusThrottle
                 var m = AccessTools.Method(typeof(StatusEffect), "AddNearbyTargets");
                 if (m == null)
                 {
-                    Diag("探针 | AddNearbyTargets 未找到，跳过");
+                    Diag2("探针 | AddNearbyTargets 未找到，跳过");
                     return;
                 }
                 _harmony.Patch(m,
                     prefix: new HarmonyMethod(AccessTools.Method(typeof(StatusThrottlePlugin), nameof(NearbyPrefix))),
                     postfix: new HarmonyMethod(AccessTools.Method(typeof(StatusThrottlePlugin), nameof(NearbyPostfix))));
                 _nearbyPatched = 1;
-                Diag("探针 | AddNearbyTargets 已挂上");
+                Diag2("探针 | AddNearbyTargets 已挂上");
             }
             catch (Exception e)
             {
-                Diag("探针 | 挂 AddNearbyTargets 失败: " + e.Message);
+                Diag2("探针 | 挂 AddNearbyTargets 失败: " + e.Message);
             }
         }
 
@@ -248,6 +537,21 @@ namespace XsStatusThrottle
         //       轮到时一次性补上，逻辑时间连续、行为等价。
         // 代价：单个物品最大延迟 = N 帧（4 桶 ≈ 66ms，低于人类 100ms 感知阈值）。
         private static int _itemSpread = 0;   // 0=关闭；2/4/8/16 = 分几桶（必须是 2 的幂）
+        private static int _itemSpreadAccum = 1; // 1=跳过时累积 deltaTime（逻辑连续）；0=不累积（工作量真降）
+
+        // 时间片分散的额外白名单：这些物品的 Update 里有「按帧计时」的逻辑，
+        // 一旦降频就会出问题（枪械射速变慢、手持物位置抽搐）。
+        private static readonly string[] _itemSpreadWhitelist = new[]
+        {
+            // 远程武器：射击冷却在 Item.Update 里推进
+            "rifle", "smg", "pistol", "shotgun", "revolver", "sniper",
+            "harpoon", "speargun", "launcher", "grenade", "explosive",
+            "flamethrower", "chaingun", "railgun", "taser", "stun", "baton",
+            // 弹药类：装填/计数
+            "ammobox", "ammo", "magazine", "cartridge", "round",
+            // 手持/装备：视觉位置跟随
+            "handheld", "handitem",
+        };
 
         // 用数组按 Item.ID（UInt16，0~65535）直接索引，替代 Dictionary。
         // 字典查找约 50ns，数组约 2ns，60,000 次/秒下差 2.9ms/秒 —— 这个差距就是
@@ -256,6 +560,9 @@ namespace XsStatusThrottle
         private static float[] _itemAccumById;      // 256 KB
         private static byte[]  _itemBucketById;     //  64 KB，存 bucket+1（0 表示未初始化）
         private static sbyte[] _itemCriticalById;   //  64 KB，-1=未判定 0=普通 1=关键
+
+        // 诊断：记录「哪些物品正在被跳过」（每 30 秒打印 TOP 20 后清空）
+        private static readonly Dictionary<string, long> _skipStats = new Dictionary<string, long>();
         private static bool _itemArraysReady;
 
         /// <summary>ID 位混合，保证同类物品也散到不同桶。</summary>
@@ -287,6 +594,7 @@ namespace XsStatusThrottle
             _itemBucketById = new byte[ItemIdSlots];
             _itemCriticalById = new sbyte[ItemIdSlots];
             for (int i = 0; i < ItemIdSlots; i++) _itemCriticalById[i] = -1;
+            _profiledById = new bool[ItemIdSlots];
             _itemArraysReady = true;
         }
 
@@ -295,6 +603,38 @@ namespace XsStatusThrottle
         {
             try
             {
+                ProfilePrefab(item);
+                // ① 组件判定（最准）：可手持 / 武器 / 推进器 一律不分散。
+                //    模组物品命名五花八门（scp_ak74m / scp_g3 / scp_m590…），
+                //    靠关键词匹配必然漏，只能看它挂了什么组件。
+                if (item.Components != null)
+                {
+                    for (int i = 0; i < item.Components.Count; i++)
+                    {
+                        var comp = item.Components[i];
+                        if (comp == null) continue;
+                        string cn = comp.GetType().Name;
+
+                        // 可手持（武器、手电、工具、鱼叉…）
+                        if (comp is Barotrauma.Items.Components.Holdable) return true;
+
+                        // 名字里带 Weapon 的（含 internal 的 MeleeWeapon / AbilityRangedWeapon）
+                        if (cn.EndsWith("Weapon", StringComparison.Ordinal)) return true;
+
+                        // 推进器（手持推进器也靠每帧更新）
+                        if (cn == "Propulsion") return true;
+                        if (cn == "Turret" || cn == "ItemContainer" || cn == "Engine"
+                            || cn == "Pump" || cn == "MotionSensor" || cn == "Sonar"
+                            || cn == "Reactor" || cn == "Steering") return true;
+
+                        // 投掷物 / 引信：手雷、炸药、陷阱的计时全在这里推进，
+                        // 降频会导致引信慢 N 倍（丢出去不炸）
+                        if (cn == "Throwable") return true;
+                        if (comp is Barotrauma.Items.Components.TriggerComponent) return true;
+                    }
+                }
+
+                // ② 关键词兜底：关键设备 + 弹药
                 if (item.Prefab != null)
                 {
                     string id = item.Prefab.Identifier.ToString();
@@ -303,6 +643,11 @@ namespace XsStatusThrottle
                         for (int i = 0; i < _neverThrottleOwners.Length; i++)
                         {
                             if (id.IndexOf(_neverThrottleOwners[i], StringComparison.OrdinalIgnoreCase) >= 0)
+                                return true;
+                        }
+                        for (int i = 0; i < _itemSpreadWhitelist.Length; i++)
+                        {
+                            if (id.IndexOf(_itemSpreadWhitelist[i], StringComparison.OrdinalIgnoreCase) >= 0)
                                 return true;
                         }
                     }
@@ -319,10 +664,18 @@ namespace XsStatusThrottle
 
             ushort id = (ushort)__instance.ID;
 
-            // 累积时间（不论跳不跳，欠的时间都要记下）
-            _itemAccumById[id] += deltaTime;
+            // 物品清册：与 itemSpread 无关，每个 Item.ID 首次进来记一次
+            if (_profiledById != null && !_profiledById[id])
+            {
+                _profiledById[id] = true;
+                ProfilePrefab(__instance);
+            }
 
             if (_itemSpread <= 1) return true;          // 未启用
+
+            // 累积模式：跳过时把时间记下来，轮到时一次性补齐（逻辑连续，总量不变）
+            // 不累积模式：直接传原始 deltaTime（工作量真降到 1/N，但物品状态更新慢 N 倍）
+            if (_itemSpreadAccum != 0) _itemAccumById[id] += deltaTime;
 
             // 关键设备：缓存判定结果（-1 未判定 / 0 普通 / 1 关键）
             sbyte crit = _itemCriticalById[id];
@@ -348,13 +701,972 @@ namespace XsStatusThrottle
 
             if (bucket != CurrentItemSlot(_itemSpread))
             {
+                // 诊断：记录被跳过的物品 ID
+                try
+                {
+                    string pid = __instance.Prefab != null ? __instance.Prefab.Identifier.ToString() : "?";
+                    long c;
+                    _skipStats.TryGetValue(pid, out c);
+                    _skipStats[pid] = c + 1;
+                }
+                catch { }
                 return false;                            // 本帧不轮到它
             }
 
-            // 轮到它了：把累积的时间一次性交给原方法
-            deltaTime = _itemAccumById[id];
-            _itemAccumById[id] = 0f;
+            // 轮到它了
+            if (_itemSpreadAccum != 0)
+            {
+                // 累积模式：把欠的时间一次性交给原方法
+                deltaTime = _itemAccumById[id];
+                _itemAccumById[id] = 0f;
+            }
+            // 不累积模式：deltaTime 保持原值，物品只做 1/N 的活
             return true;
+        }
+
+        // ---------- 异常帧 + GC 诊断 ----------
+        // 挂在 GameMain.Update（每帧必调，非 public 但 Harmony 能拿到）。
+        // 判定规则（来自朋友的实战配置）：
+        //   维护最近 90 帧耗时的滑动窗口中位数作为基线，
+        //   某帧 ≥45ms 且 ≥基线×2.8 时判定为卡顿，0.4 秒冷却防重复。
+        // 记录内容：帧时、中位数、倍数、GC 三代增量、托管堆、累计分配。
+        private const int FrameWindow = 90;
+        private const float DropThresholdMs = 45f;
+        private const float DropRatio = 2.8f;
+        private const float DropCooldown = 0.4f;
+
+        // 本帧各系统耗时归因（tick 单位，最后统一换毫秒）
+        private static long _removedCharGuard;        // 拦截「访问已移除角色」的次数
+        private static long _tProj, _nProj;           // GameSession.UpdateProjSpecific
+        private static long _tMission, _nMission;     // Mission.Update
+        private static long _tGameMode, _nGameMode;   // GameMode.Update
+        private static long _tEventMgr, _nEventMgr;   // EventManager.Update
+        private static long _tSession, _nSession;     // GameSession.Update
+        private static long _tLua, _nLua;         // LuaCs 的 Lua 事件调用累计
+        private static readonly Dictionary<string, long> _luaByEvent = new Dictionary<string, long>(32);
+        private static readonly Dictionary<string, long> _luaCountByEvent = new Dictionary<string, long>(32);
+        private static long _tLight, _nLight;     // LightComponent.Update 累计
+        private static long _tLightContained, _nLightContained;  // 其中「在容器里」的部分
+        private static long _frameStartTicks;
+        private static long _updateEndTicks;      // 上一次 GameMain.Update 结束的时刻
+        private static long _lastUpdateTotalTicks; // 上一次 GameMain.Update 的总耗时
+        private static long _lastDrawGapTicks;     // 上一次 Update 结束到本帧 Update 开始（≈ Draw + 空闲）
+        private static long _tItem, _tChar, _tApply, _tHull, _tAff;
+        private static long _nItem, _nChar, _nApply, _nHull, _nAff;
+        private static long _tDraw;
+        private static long _nDraw;
+
+        // ---------- B：按物品类型（Prefab.Identifier）分组统计 Item.Update 耗时 ----------
+        // 只在「上一帧被判为卡顿」时采样，正常帧零开销。
+        // 用 Identifier 做 key（struct，不分配），上限 500 条防膨胀。
+        private static bool _lastFrameWasDrop;
+        private static readonly Dictionary<Identifier, long> _tickByType = new Dictionary<Identifier, long>(256);
+        private static readonly Dictionary<Identifier, long> _countByType = new Dictionary<Identifier, long>(256);
+        private static readonly List<Identifier> _typeOrder = new List<Identifier>(512);
+        // Draw 跑在 Update 之后，所以归因打印时只能拿到「上一帧的 Draw」。
+        // 用快照把上一帧的量保存下来，否则永远读到 0（实测 Draw 恒 0.0ms 的原因）。
+        private static long _tDrawLast;
+        private static long _nDrawLast;
+
+        private static readonly float[] _frameMs = new float[FrameWindow];
+        private static int _frameIdx;
+        private static bool _frameBufFull;
+        private static float _lastDropAt;
+        private static long _dropCount;
+        private static long _totalFrames;
+        private static int _gc0Snap, _gc1Snap, _gc2Snap;
+        private static long _allocSnap;
+        private static bool _perfPatched;
+        private static bool _drawPatched;
+
+        private static void PatchPerfTrace()
+        {
+            if (_harmony == null) return;
+            try
+            {
+                var m = AccessTools.Method(typeof(GameMain), "Update", new[] { typeof(GameTime) });
+                if (m == null)
+                {
+                    Diag("诊断 | GameMain.Update 未找到，跳过");
+                    return;
+                }
+                _harmony.Patch(m,
+                    prefix: new HarmonyMethod(
+                        AccessTools.Method(typeof(StatusThrottlePlugin), nameof(GameMainUpdatePrefix))),
+                    postfix: new HarmonyMethod(
+                        AccessTools.Method(typeof(StatusThrottlePlugin), nameof(GameMainUpdatePostfix))));
+                _perfPatched = true;
+
+                _gc0Snap = GC.CollectionCount(0);
+                _gc1Snap = GC.CollectionCount(1);
+                _gc2Snap = GC.CollectionCount(2);
+                _allocSnap = GC.GetTotalAllocatedBytes(false);
+
+                // Character.Update 计时（补上 Char=0 的缺口）
+                var cu = AccessTools.Method(typeof(Character), "Update", new[] { typeof(float), typeof(Camera) });
+                if (cu != null)
+                {
+                    _harmony.Patch(cu,
+                        prefix: new HarmonyMethod(
+                            AccessTools.Method(typeof(StatusThrottlePlugin), nameof(CharUpdateTimePrefix))),
+                        postfix: new HarmonyMethod(
+                            AccessTools.Method(typeof(StatusThrottlePlugin), nameof(CharUpdateTimePostfix))));
+                    Diag("诊断 | Character.Update 计时已挂");
+                }
+                else Diag("诊断 | Character.Update 未找到");
+
+                // ---------- Draw 计时（补上「覆盖 0%」的渲染缺口）----------
+                // GameMain.Draw 是 non-public virtual，实测 AccessTools.Method 拿不到（一直显示 Draw=0）。
+                // 改挂 GameScreen.Draw(Double, GraphicsDevice, SpriteBatch)：它是 public virtual，
+                // 且游戏主循环每帧都会走 —— 这是真正能量到渲染耗时的地方。
+                bool drawPatched = false;
+
+                var gsDraw = AccessTools.Method(typeof(GameScreen), "Draw",
+                    new[]
+                    {
+                        typeof(double),
+                        typeof(Microsoft.Xna.Framework.Graphics.GraphicsDevice),
+                        typeof(Microsoft.Xna.Framework.Graphics.SpriteBatch)
+                    });
+                if (gsDraw != null)
+                {
+                    try
+                    {
+                        _harmony.Patch(gsDraw,
+                            prefix: new HarmonyMethod(
+                                AccessTools.Method(typeof(StatusThrottlePlugin), nameof(DrawTimePrefix))),
+                            postfix: new HarmonyMethod(
+                                AccessTools.Method(typeof(StatusThrottlePlugin), nameof(DrawTimePostfix))));
+                        drawPatched = true;
+                        Diag("诊断 | GameScreen.Draw 计时已挂");
+                    }
+                    catch (Exception ex) { Diag("诊断 | GameScreen.Draw 挂载异常: " + ex.Message); }
+                }
+                else Diag("诊断 | GameScreen.Draw 未找到");
+
+                // 兜底：GameMain.Draw（拿不到就算了）
+                if (!drawPatched)
+                {
+                    var dm = typeof(GameMain).GetMethod("Draw",
+                        BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public,
+                        null, new[] { typeof(GameTime) }, null);
+                    if (dm != null)
+                    {
+                        try
+                        {
+                            _harmony.Patch(dm,
+                                prefix: new HarmonyMethod(
+                                    AccessTools.Method(typeof(StatusThrottlePlugin), nameof(DrawTimePrefix))),
+                                postfix: new HarmonyMethod(
+                                    AccessTools.Method(typeof(StatusThrottlePlugin), nameof(DrawTimePostfix))));
+                            drawPatched = true;
+                            Diag("诊断 | GameMain.Draw 计时已挂（反射兜底）");
+                        }
+                        catch (Exception ex) { Diag("诊断 | GameMain.Draw 挂载异常: " + ex.Message); }
+                    }
+                    else Diag("诊断 | GameMain.Draw 反射也拿不到");
+                }
+
+                _drawPatched = drawPatched;
+                if (!drawPatched) Diag("诊断 | Draw 计时全部失败 → 渲染耗时不可见");
+
+                // A2：受伤事件（量小，进环形缓冲；卡顿时能看到「刚被打了几下」）
+                var chApply = AccessTools.Method(typeof(CharacterHealth), "ApplyAffliction",
+                    new[]
+                    {
+                        typeof(Limb), typeof(Affliction),
+                        typeof(bool), typeof(bool), typeof(bool)
+                    });
+                if (chApply != null)
+                {
+                    try
+                    {
+                        _harmony.Patch(chApply, prefix: new HarmonyMethod(
+                            AccessTools.Method(typeof(StatusThrottlePlugin), nameof(AfflictEventPrefix))));
+                        Diag("诊断 | CharacterHealth.ApplyAffliction 事件已挂");
+                    }
+                    catch (Exception ex) { Diag("诊断 | ApplyAffliction 挂载异常: " + ex.Message); }
+                }
+                else Diag("诊断 | ApplyAffliction 未找到");
+
+                // A2 补充：ApplyDamage 是最靠前的受伤入口
+                var chDamage = AccessTools.Method(typeof(CharacterHealth), "ApplyDamage",
+                    new[] { typeof(Limb), typeof(AttackResult), typeof(bool), typeof(bool) });
+                if (chDamage != null)
+                {
+                    try
+                    {
+                        _harmony.Patch(chDamage, prefix: new HarmonyMethod(
+                            AccessTools.Method(typeof(StatusThrottlePlugin), nameof(DamageEventPrefix))));
+                        Diag("诊断 | CharacterHealth.ApplyDamage 事件已挂");
+                    }
+                    catch (Exception ex) { Diag("诊断 | ApplyDamage 挂载异常: " + ex.Message); }
+                }
+                else Diag("诊断 | ApplyDamage 未找到");
+
+                Diag("诊断 | GameMain.Update 已挂（异常帧 + GC 追踪）");
+            }
+            catch (Exception e)
+            {
+                Diag("诊断 | 挂载失败: " + e.Message);
+            }
+        }
+
+        // ---------- A3：模组级耗时归因（默认关闭）----------
+        // 朋友规格：「对每个 mod 的方法挂前后缀计时，按程序集累加耗时，每秒结算，输出 Top5」。
+        // Barotrauma 没有 Unity 的 BaseUnityPlugin，改用 Harmony 的「谁 patch 了什么」反查：
+        //   ① Harmony.GetAllPatchedMethods() 拿到全部被 patch 的方法
+        //   ② Harmony.GetPatchInfo(m) 拿 owners，过滤掉我们自己的
+        //   ③ 只挂名字像高频入口的（Update/Draw/Think/Tick/On*）
+        //   ④ 用 __originalMethod 反查 owner，按 owner 累加
+        // 默认 modAttrib=0 关闭 —— 它会额外挂最多 120 个 patch，只在排查时开。
+        private static bool _modAttribOn = false;
+        private static int _modAttribPatched;
+        private static float _nextModReport;
+        private static readonly Dictionary<MethodBase, string> _methodToOwner
+            = new Dictionary<MethodBase, string>(256);
+        private static readonly Dictionary<string, long> _modTicks = new Dictionary<string, long>();
+        private static readonly Dictionary<string, long> _modCounts = new Dictionary<string, long>();
+
+        private static readonly HashSet<string> _ownPatchIds = new HashSet<string>
+        {
+            "xs.statusthrottle", "xs.ailod", "xs.getitems.cache", "xs.targetthrottle",
+            "xs.perftrace.attrib"
+        };
+
+        private static readonly string[] _perfPatchId = { "xs.perftrace.attrib" };
+
+        private static void PatchModAttrib()
+        {
+            if (!_modAttribOn) { Diag("归因 | modAttrib=0，未启用模组级归因"); return; }
+            if (_harmony == null) return;
+
+            try
+            {
+                var id = new Harmony("xs.perftrace.attrib");
+                int count = 0, skipped = 0;
+                var pre = new HarmonyMethod(
+                    AccessTools.Method(typeof(StatusThrottlePlugin), nameof(ModAttribPrefix)));
+                var post = new HarmonyMethod(
+                    AccessTools.Method(typeof(StatusThrottlePlugin), nameof(ModAttribPostfix)));
+
+                foreach (var m in Harmony.GetAllPatchedMethods())
+                {
+                    if (count >= 120) break;
+                    if (m == null) continue;
+
+                    Patches info;
+                    try { info = Harmony.GetPatchInfo(m); } catch { continue; }
+                    if (info == null) continue;
+
+                    // 找第一个不属于我们的 owner
+                    string owner = null;
+                    try
+                    {
+                        foreach (var p in info.Prefixes)
+                        {
+                            if (p != null && p.owner != null && !_ownPatchIds.Contains(p.owner)) { owner = p.owner; break; }
+                        }
+                        if (owner == null)
+                        {
+                            foreach (var p in info.Postfixes)
+                            {
+                                if (p != null && p.owner != null && !_ownPatchIds.Contains(p.owner)) { owner = p.owner; break; }
+                            }
+                        }
+                    }
+                    catch { }
+                    if (owner == null) { skipped++; continue; }
+
+                    // 只挂名字像高频入口的
+                    string name;
+                    try { name = m.Name; } catch { continue; }
+                    bool hot = name.IndexOf("Update", StringComparison.Ordinal) >= 0
+                            || name.IndexOf("Draw", StringComparison.Ordinal) >= 0
+                            || name.IndexOf("Think", StringComparison.Ordinal) >= 0
+                            || name.IndexOf("Tick", StringComparison.Ordinal) >= 0
+                            || name.StartsWith("On", StringComparison.Ordinal);
+                    if (!hot) { skipped++; continue; }
+
+                    try
+                    {
+                        _methodToOwner[m] = owner;
+                        id.Patch(m, prefix: pre, postfix: post);
+                        count++;
+                    }
+                    catch { }
+                }
+
+                _modAttribPatched = count;
+                Diag(string.Format("归因 | 模组级归因已启用 | 挂了 {0} 个方法 | 跳过 {1}", count, skipped));
+            }
+            catch (Exception e)
+            {
+                Diag("归因 | 模组级归因失败: " + e.Message);
+            }
+        }
+
+        private static void ModAttribPrefix(out long __state)
+        {
+            __state = Stopwatch.GetTimestamp();
+        }
+
+        private static void ModAttribPostfix(MethodBase __originalMethod, long __state)
+        {
+            try
+            {
+                string owner;
+                if (__originalMethod == null || !_methodToOwner.TryGetValue(__originalMethod, out owner)) return;
+                long d = Stopwatch.GetTimestamp() - __state;
+
+                long t, c;
+                _modTicks.TryGetValue(owner, out t);
+                _modTicks[owner] = t + d;
+                _modCounts.TryGetValue(owner, out c);
+                _modCounts[owner] = c + 1;
+            }
+            catch { }
+        }
+
+        private static void ReportModAttrib(float now)
+        {
+            if (!_modAttribOn || _modAttribPatched <= 0) return;
+            if (now < _nextModReport) return;
+            _nextModReport = now + 30f;
+
+            try
+            {
+                double freq = (double)Stopwatch.Frequency;
+                var top = _modTicks.OrderByDescending(kv => kv.Value).Take(5).ToList();
+                if (top.Count == 0) { Diag("归因 | 模组耗时：无数据"); return; }
+
+                long sum = 0;
+                foreach (var kv in _modTicks) sum += kv.Value;
+                if (sum <= 0) return;
+
+                var sb = new System.Text.StringBuilder(256);
+                sb.Append("归因 | 模组耗时TOP5（30秒）: ");
+                for (int i = 0; i < top.Count; i++)
+                {
+                    if (i > 0) sb.Append(", ");
+                    long cnt;
+                    _modCounts.TryGetValue(top[i].Key, out cnt);
+                    sb.Append(top[i].Key)
+                      .Append("=").Append((top[i].Value * 100.0 / sum).ToString("F1")).Append('%')
+                      .Append("(").Append((top[i].Value * 1000.0 / freq).ToString("F0")).Append("ms/")
+                      .Append(cnt).Append("次)");
+                }
+                Diag(sb.ToString());
+
+                _modTicks.Clear();
+                _modCounts.Clear();
+            }
+            catch { }
+        }
+
+        // ---------- A2：事件环形缓冲（1024 条）----------
+        // 设计要点（朋友规格）：「平时持续录、事后倒查，绝不在卡顿瞬间扫描场景」
+        //   「只存时间戳+类型+键，满了覆盖最旧」
+        // 关键优化：Identifier 是 struct，直接存数组，不分配字符串 → 零 GC 压力。
+        //   物品生成只计数（量大，进缓冲会把有用事件挤掉），受伤/手持变化才进缓冲。
+        private const int EvBufSize = 1024;
+        private const byte EvAfflict = (byte)'A';
+        private const byte EvSelect = (byte)'S';
+        private const byte EvDamage = (byte)'D';
+
+        private static readonly float[] _evTime = new float[EvBufSize];
+        private static readonly byte[] _evType = new byte[EvBufSize];
+        private static readonly Identifier[] _evKey = new Identifier[EvBufSize];
+        private static int _evIdx;
+        private static long _evTotal;
+
+        private static int _lastItemCount;
+        private static long _spawnTotal;
+        private static long _spawnThisSec;
+        private static long _spawnSecPeak;
+        private static float _spawnSecStart;
+
+        private static Identifier _lastSelected;
+
+        // 事件去重：同一 (类型, key) 每秒最多记 1 条。
+        // 实测 ApplyDamage 每帧 3.3 次，不去重会把 1024 条缓冲全刷成同一个事件。
+        private static readonly Dictionary<int, float> _evLastAt = new Dictionary<int, float>(512);
+
+        private static void RecordEvent(byte type, Identifier key)
+        {
+            float now = (float)_clock.Elapsed.TotalSeconds;
+
+            int h = type;
+            try { h = h * 397 ^ key.GetHashCode(); } catch { }
+            float last;
+            if (_evLastAt.TryGetValue(h, out last) && now - last < 1f) return;
+            if (_evLastAt.Count > 2000) _evLastAt.Clear();
+            _evLastAt[h] = now;
+
+            _evTime[_evIdx] = now;
+            _evType[_evIdx] = type;
+            _evKey[_evIdx] = key;
+            _evIdx++;
+            if (_evIdx >= EvBufSize) _evIdx = 0;
+            _evTotal++;
+        }
+
+        private static string DumpEvents(float from, float to, int maxItems)
+        {
+            var sb = new System.Text.StringBuilder(256);
+            int shown = 0;
+            for (int i = 0; i < EvBufSize && shown < maxItems; i++)
+            {
+                if (_evType[i] == 0) continue;
+                if (_evTime[i] < from || _evTime[i] > to) continue;
+                if (shown > 0) sb.Append(" -> ");
+                char t = (char)_evType[i];
+                string tag = t == 'A' ? "效果" : (t == 'D' ? "受伤" : "手持");
+                string k;
+                try { k = _evKey[i].ToString(); } catch { k = "?"; }
+                if (string.IsNullOrEmpty(k)) k = "?";
+                if (k.Length > 16) k = k.Substring(0, 16);
+                sb.Append(tag).Append(':').Append(k);
+                shown++;
+            }
+            return shown == 0 ? "（窗口内无记录）" : sb.ToString();
+        }
+
+        private static void TickEventCollectors(float now)
+        {
+            try
+            {
+                int cnt = 0;
+                try { cnt = Item.ItemList.Count; } catch { }
+                if (_lastItemCount > 0 && cnt > _lastItemCount)
+                {
+                    int add = cnt - _lastItemCount;
+                    _spawnTotal += add;
+                    _spawnThisSec += add;
+                }
+                _lastItemCount = cnt;
+
+                if (now - _spawnSecStart >= 1f)
+                {
+                    if (_spawnThisSec > _spawnSecPeak) _spawnSecPeak = _spawnThisSec;
+                    _spawnThisSec = 0;
+                    _spawnSecStart = now;
+                }
+
+                Character ctl = Character.Controlled;
+                if (ctl != null && ctl.SelectedItem != null && ctl.SelectedItem.Prefab != null)
+                {
+                    Identifier cur = ctl.SelectedItem.Prefab.Identifier;
+                    if (!cur.Equals(_lastSelected))
+                    {
+                        _lastSelected = cur;
+                        RecordEvent(EvSelect, cur);
+                    }
+                }
+            }
+            catch { }
+        }
+
+        /// <summary>
+        /// 直接读引擎自己维护的性能统计（PerformanceCounter）。
+        /// 引擎在 GameScreen.Update / Draw 里用 Stopwatch 分段计时，
+        /// 标识符如 "Update:MapEntity:Items" / "Draw:Map:Lighting"。
+        /// GetAverageElapsedMillisecs 返回该阶段的滑动平均毫秒 —— 零额外开销。
+        /// </summary>
+        private static readonly string[] _enginePerfKeys = new[]
+        {
+            "Update",
+            "Update:Character",
+            "Update:GameSession",
+            "Update:Level",
+            "Update:MapEntity",
+            "Update:MapEntity:Items",
+            "Update:MapEntity:Misc",
+            "Update:Particles",
+            "Update:Physics",
+            "Update:Power",
+            "Update:Ragdolls",
+            "Update:StatusEffects",
+            "Update:Submarine",
+            "Draw",
+            "Draw:HUD",
+            "Draw:Map",
+            "Draw:Map:Lighting",
+            "Draw:Map:LOS",
+            "Draw:Map:PostProcess",
+            "Draw:Map:FrontParticles",
+            "Draw:Map:BackStructures",
+            "Draw:Map:DeformableCharacters",
+        };
+
+        private static void DumpEnginePerf()
+        {
+            try
+            {
+                var pc = GameMain.PerformanceCounter;
+                if (pc == null) { Diag("引擎性能 | PerformanceCounter 为空"); return; }
+
+                var sb = new System.Text.StringBuilder(768);
+                sb.Append("引擎性能 | ");
+                int shown = 0;
+                for (int i = 0; i < _enginePerfKeys.Length; i++)
+                {
+                    string k = _enginePerfKeys[i];
+                    float ms = 0f;
+                    try { ms = pc.GetAverageElapsedMillisecs(k); } catch { }
+                    if (ms <= 0.005f) continue;
+                    if (shown > 0) sb.Append(", ");
+                    sb.Append(k.Replace("Update:", "U:").Replace("Draw:", "D:")).Append('=').Append(ms.ToString("F2"));
+                    shown++;
+                }
+                if (shown == 0) { Diag("引擎性能 | 所有阶段都是 0（可能统计未启用）"); return; }
+                Diag(sb.ToString());
+            }
+            catch (Exception e) { Diag("引擎性能 | 读取失败: " + e.Message); }
+        }
+
+        private static string EventSummary()
+        {
+            return string.Format("事件={0} | 物品生成累计={1} | 生成峰值={2}/秒",
+                _evTotal, _spawnTotal, _spawnSecPeak);
+        }
+
+        private static void AfflictEventPrefix(Affliction affliction)
+        {
+            try
+            {
+                if (affliction == null) return;
+                RecordEvent(EvAfflict, affliction.Identifier);
+            }
+            catch { }
+        }
+
+        /// <summary>ApplyDamage 是最靠前的受伤入口，ApplyAffliction 有时不走。</summary>
+        private static void DamageEventPrefix(Limb hitLimb)
+        {
+            try
+            {
+                if (hitLimb == null) return;
+                // 用肢体名做 key（比固定字符串有信息量）
+                string k = "dmg";
+                try
+                {
+                    if (hitLimb.character != null && hitLimb.character.SpeciesName != null)
+                        k = "dmg:" + hitLimb.character.SpeciesName.ToString();
+                }
+                catch { }
+                if (k.Length > 40) k = k.Substring(0, 40);
+                RecordEvent(EvDamage, new Identifier(k));
+            }
+            catch { }
+        }
+
+        // LuaCs 的事件分发（EventService.Call(eventName, args)）
+        // 各 mod 的 Hook.Add("think"/"update") 全从这里出去，是「覆盖 0%」卡顿的头号嫌疑。
+        /// <summary>
+        /// 拦截「访问已移除角色」的报错分支。
+        /// 引擎原逻辑：Removed 或 Collider==null 时，拼 5 段字符串 + get_StackTrace()
+        ///   + CleanupStackTrace + DebugConsole.NewMessage + 分析上报，然后返回 Vector2.Zero。
+        /// 那个分支里的 Environment.get_StackTrace() 是极贵的操作（0.1~1ms/次）。
+        /// 这里直接返回同样的 Vector2.Zero，跳过所有字符串与堆栈处理。
+        /// </summary>
+        private static bool SimPositionGuardPrefix(Character __instance, ref Vector2 __result)
+        {
+            if (__instance == null) return true;
+            try
+            {
+                bool bad = __instance.Removed;
+
+                if (!bad)
+                {
+                    var ac = __instance.AnimController;
+                    if (ac == null || ac.Collider == null) bad = true;
+                }
+
+                if (bad)
+                {
+                    __result = Vector2.Zero;
+                    _removedCharGuard++;
+                    return false;   // 跳过原方法
+                }
+            }
+            catch { }
+            return true;
+        }
+
+        private static void ProjPrefix(out long __state) { __state = Stopwatch.GetTimestamp(); _nProj++; }
+        private static void ProjPostfix(long __state) { _tProj += Stopwatch.GetTimestamp() - __state; }
+        private static void MissionPrefix(out long __state) { __state = Stopwatch.GetTimestamp(); _nMission++; }
+        private static void MissionPostfix(long __state) { _tMission += Stopwatch.GetTimestamp() - __state; }
+        private static void GameModePrefix(out long __state) { __state = Stopwatch.GetTimestamp(); _nGameMode++; }
+        private static void GameModePostfix(long __state) { _tGameMode += Stopwatch.GetTimestamp() - __state; }
+
+        private static void EventMgrPrefix(out long __state)
+        {
+            __state = Stopwatch.GetTimestamp();
+            _nEventMgr++;
+        }
+
+        private static void EventMgrPostfix(long __state)
+        {
+            _tEventMgr += Stopwatch.GetTimestamp() - __state;
+        }
+
+        private static void SessionPrefix(out long __state)
+        {
+            __state = Stopwatch.GetTimestamp();
+            _nSession++;
+        }
+
+        private static void SessionPostfix(long __state)
+        {
+            _tSession += Stopwatch.GetTimestamp() - __state;
+        }
+
+        private static void LuaEventPrefix(string eventName, out long __state)
+        {
+            __state = Stopwatch.GetTimestamp();
+            _nLua++;
+        }
+
+        private static void LuaEventPostfix(string eventName, long __state)
+        {
+            long d = Stopwatch.GetTimestamp() - __state;
+            _tLua += d;
+            try
+            {
+                string k = string.IsNullOrEmpty(eventName) ? "?" : eventName;
+                long t, c;
+                _luaByEvent.TryGetValue(k, out t);
+                _luaByEvent[k] = t + d;
+                _luaCountByEvent.TryGetValue(k, out c);
+                _luaCountByEvent[k] = c + 1;
+            }
+            catch { }
+        }
+
+        private static void LightUpdatePrefix(out long __state)
+        {
+            __state = Stopwatch.GetTimestamp();
+        }
+
+        private static void LightUpdatePostfix(Barotrauma.Items.Components.LightComponent __instance, long __state)
+        {
+            long d = Stopwatch.GetTimestamp() - __state;
+            _tLight += d;
+            _nLight++;
+
+            // 单独统计「在容器里」的部分 —— 这部分理论上完全浪费
+            try
+            {
+                if (__instance != null)
+                {
+                    var it = __instance.Item;
+                    if (it != null && it.IsContained)
+                    {
+                        _tLightContained += d;
+                        _nLightContained++;
+                    }
+                }
+            }
+            catch { }
+        }
+
+        private static void GameMainUpdatePrefix()
+        {
+            long nowTicks = Stopwatch.GetTimestamp();
+            if (_updateEndTicks > 0)
+            {
+                // 上次 Update 结束 → 这次 Update 开始的间隔 ≈ Draw + 空闲
+                _lastDrawGapTicks = nowTicks - _updateEndTicks;
+            }
+            _frameStartTicks = nowTicks;
+            // 不清 _lastFrameWasDrop：它表示「上一帧被判为卡顿」，
+            // 本帧的 Item.Update 采样要用这个信息，清零点在 Postfix 末尾。
+            _tItem = _tChar = _tApply = _tHull = _tAff = 0;
+            _tProj = 0; _nProj = 0;
+            _tMission = 0; _nMission = 0;
+            _tGameMode = 0; _nGameMode = 0;
+            _tEventMgr = 0; _nEventMgr = 0;
+            _tSession = 0; _nSession = 0;
+            _tLua = 0; _nLua = 0;
+            _tLight = 0; _nLight = 0;
+            _tLightContained = 0; _nLightContained = 0;
+            _nItem = _nChar = _nApply = _nHull = _nAff = 0;
+            // Draw 不能在这里清零：Update 在 Draw 之前跑，清零就永远读到 0。
+            // 这里只把上一帧 Draw 的累计值挪进快照，真正的清零在 DrawTimePrefix 里。
+            _tDrawLast = _tDraw;
+            _nDrawLast = _nDraw;
+        }
+
+        private static void GameMainUpdatePostfix(GameMain __instance, GameTime gameTime)
+        {
+            try
+            {
+                float ms = (float)gameTime.ElapsedGameTime.TotalMilliseconds;
+                _totalFrames++;
+
+                // Update 总时长 + 记录结束时刻（供下一帧算 Draw 间隔）
+                long endTicks = Stopwatch.GetTimestamp();
+                _lastUpdateTotalTicks = endTicks - _frameStartTicks;
+                _updateEndTicks = endTicks;
+
+                TickEventCollectors((float)_clock.Elapsed.TotalSeconds);
+
+                _frameMs[_frameIdx] = ms;
+                _frameIdx++;
+                if (_frameIdx >= FrameWindow) { _frameIdx = 0; _frameBufFull = true; }
+
+                if (!_frameBufFull) return;
+
+                float median = MedianFrameMs();
+                if (median <= 0f) return;
+
+                bool isDrop = ms >= DropThresholdMs && ms >= median * DropRatio;
+
+                if (isDrop)
+                {
+                    float now = (float)_clock.Elapsed.TotalSeconds;
+                    if (now - _lastDropAt > DropCooldown)
+                    {
+                        _lastDropAt = now;
+                        _dropCount++;
+                        LogDropFrame(ms, median);
+
+                        // B：输出上一帧采样到的「按物品类型」分布，然后清空
+                        DumpItemTypeStats();
+                        _lastFrameWasDrop = true;   // 供下一帧的 Item.Update 采样
+                        return;
+                    }
+                }
+
+                // 不卡顿：清空采样表，停止采样
+                if (_typeOrder.Count > 0)
+                {
+                    _tickByType.Clear();
+                    _countByType.Clear();
+                    _typeOrder.Clear();
+                }
+                _lastFrameWasDrop = false;
+            }
+            catch { }
+        }
+
+        /// <summary>
+        /// 输出「卡顿帧里哪个物品类型的 Update 最费时」。
+        /// 只读采样表，不碰场景。
+        /// </summary>
+        private static void DumpItemTypeStats()
+        {
+            try
+            {
+                if (_typeOrder.Count == 0) { Diag2("  类型TOP | （上一帧无可采样数据）"); return; }
+
+                double freq = (double)Stopwatch.Frequency;
+                int show = Math.Min(6, _typeOrder.Count);
+
+                // 简单选择排序取前 show 名（条目数最多 500，开销可忽略）
+                var picked = new List<Identifier>(show);
+                var pickedTick = new List<long>(show);
+                var pickedCnt = new List<long>(show);
+                var used = new HashSet<Identifier>();
+
+                for (int k = 0; k < show; k++)
+                {
+                    Identifier best = default;
+                    long bestTick = -1, bestCnt = 0;
+                    for (int i = 0; i < _typeOrder.Count; i++)
+                    {
+                        Identifier id = _typeOrder[i];
+                        if (used.Contains(id)) continue;
+                        long t;
+                        if (!_tickByType.TryGetValue(id, out t)) continue;
+                        if (t > bestTick)
+                        {
+                            bestTick = t;
+                            best = id;
+                            long c;
+                            _countByType.TryGetValue(id, out c);
+                            bestCnt = c;
+                        }
+                    }
+                    if (bestTick < 0) break;
+                    used.Add(best);
+                    picked.Add(best);
+                    pickedTick.Add(bestTick);
+                    pickedCnt.Add(bestCnt);
+                }
+
+                long totalTick = 0;
+                foreach (var kv in _tickByType) totalTick += kv.Value;
+                if (totalTick <= 0) { Diag2("  类型TOP | 总耗时为 0"); return; }
+
+                var sb = new System.Text.StringBuilder(320);
+                sb.Append("  类型TOP | ");
+                for (int i = 0; i < picked.Count; i++)
+                {
+                    if (i > 0) sb.Append(", ");
+                    string name;
+                    try { name = picked[i].ToString(); } catch { name = "?"; }
+                    if (string.IsNullOrEmpty(name)) name = "(默认)";
+                    if (name.Length > 20) name = name.Substring(0, 20);
+                    double ms = pickedTick[i] * 1000.0 / freq;
+                    double perUs = pickedCnt[i] > 0 ? (pickedTick[i] * 1000000.0 / freq / pickedCnt[i]) : 0;
+                    sb.Append(name)
+                      .Append('=').Append(ms.ToString("F1")).Append("ms(")
+                      .Append(pickedCnt[i]).Append("次/")
+                      .Append(perUs.ToString("F1")).Append("us)")
+                      .Append(' ').Append((pickedTick[i] * 100.0 / totalTick).ToString("F0")).Append('%');
+                }
+                Diag2(sb.ToString());
+
+                _tickByType.Clear();
+                _countByType.Clear();
+                _typeOrder.Clear();
+            }
+            catch { }
+        }
+
+        /// <summary>90 个采样排序取中位数。每帧调用，用静态缓冲避免每帧 new float[90]。</summary>
+        private static readonly float[] _medianBuf = new float[FrameWindow];
+        private static float MedianFrameMs()
+        {
+            Array.Copy(_frameMs, _medianBuf, FrameWindow);
+            Array.Sort(_medianBuf);
+            return _medianBuf[FrameWindow / 2];
+        }
+
+        private static void LogDropFrame(float ms, float median)
+        {
+            int g0 = GC.CollectionCount(0);
+            int g1 = GC.CollectionCount(1);
+            int g2 = GC.CollectionCount(2);
+            long mem = GC.GetTotalMemory(false);
+            long alloc = GC.GetTotalAllocatedBytes(false);
+
+            Diag(string.Format(
+                "卡顿#{0} | 帧时={1:F1}ms | 中位数={2:F1}ms | 倍数={3:F1}x | GC增量={4}/{5}/{6} | 托管堆={7:F1}MB | 累计分配={8:F1}MB",
+                _dropCount, ms, median, median > 0 ? ms / median : 0,
+                g0 - _gc0Snap, g1 - _gc1Snap, g2 - _gc2Snap,
+                mem / 1048576.0, alloc / 1048576.0));
+
+            _gc0Snap = g0;
+            _gc1Snap = g1;
+            _gc2Snap = g2;
+
+            // 本帧各系统耗时占比
+            double freq = (double)Stopwatch.Frequency;
+            long frameTicks = Stopwatch.GetTimestamp() - _frameStartTicks;
+            double frameMs = frameTicks * 1000.0 / freq;
+            if (frameMs <= 0) frameMs = ms;
+
+            // 分母：ElapsedGameTime 在低帧率下会被引擎修正/截断（实测出现过
+            // 「帧时=49ms 但 Item 累计 250ms」），直接用它会算出 500%+ 的占比。
+            // 这里取「ElapsedGameTime」「实测 Update 耗时」「实测 Draw 间隔」三者最大值。
+            double measuredMs = (_lastUpdateTotalTicks + _lastDrawGapTicks) * 1000.0 / freq;
+            double denomMs = Math.Max(Math.Max(ms, measuredMs), 0.1);
+            double itemMs  = _tItem * 1000.0 / freq;
+            double charMs  = _tChar * 1000.0 / freq;
+            double applyMs = _tApply * 1000.0 / freq;
+            double hullMs  = _tHull * 1000.0 / freq;
+            double affMs   = _tAff * 1000.0 / freq;
+            double drawMs  = _tDrawLast * 1000.0 / freq;
+            double sumMs   = itemMs + charMs + applyMs + hullMs + affMs + drawMs;
+
+            if (_removedCharGuard > 0)
+                Diag2("  已移除角色拦截 | " + _removedCharGuard + " 次（省掉等量的 get_StackTrace）");
+
+            // GameSession 内部三分：Proj / Mission / GameMode
+            if (_nProj > 0 || _nMission > 0 || _nGameMode > 0)
+            {
+                double pm = _tProj * 1000.0 / freq;
+                double mi = _tMission * 1000.0 / freq;
+                double gm2 = _tGameMode * 1000.0 / freq;
+                Diag2(string.Format(
+                    "  Session内 | Proj={0:F2}ms({1}) Mission={2:F2}ms({3}) GameMode={4:F2}ms({5}) | 合计={6:F1}%",
+                    pm, _nProj, mi, _nMission, gm2, _nGameMode,
+                    (pm + mi + gm2) * 100.0 / Math.Max(ms, 0.1)));
+            }
+
+            // EventManager / GameSession：5~6 秒周期卡顿的头号嫌疑
+            if (_nEventMgr > 0 || _nSession > 0)
+            {
+                double evMs = _tEventMgr * 1000.0 / freq;
+                double sesMs = _tSession * 1000.0 / freq;
+                Diag2(string.Format(
+                    "  EventMgr | EventManager={0:F2}ms({1}次) 占{2:F1}% | GameSession={3:F2}ms({4}次) 占{5:F1}%",
+                    evMs, _nEventMgr, evMs * 100.0 / Math.Max(ms, 0.1),
+                    sesMs, _nSession, sesMs * 100.0 / Math.Max(ms, 0.1)));
+            }
+
+            // LuaCs 的 Lua 调用：各 mod 的 think/update 钩子，完全在我们的 patch 范围外
+            if (_nLua > 0)
+            {
+                double luaMs = _tLua * 1000.0 / freq;
+                var topEv = _luaByEvent.OrderByDescending(kv => kv.Value).Take(3).ToList();
+                var sb = new System.Text.StringBuilder(160);
+                sb.Append(string.Format("  Lua | 总={0:F2}ms({1}次) | 占帧时={2:F1}%",
+                    luaMs, _nLua, luaMs * 100.0 / Math.Max(ms, 0.1)));
+                for (int i = 0; i < topEv.Count; i++)
+                {
+                    sb.Append(i == 0 ? " | " : ", ");
+                    long c;
+                    _luaCountByEvent.TryGetValue(topEv[i].Key, out c);
+                    sb.Append(topEv[i].Key).Append('=')
+                      .Append((topEv[i].Value * 1000.0 / freq).ToString("F2")).Append("ms(")
+                      .Append(c).Append("次)");
+                }
+                Diag2(sb.ToString());
+                _luaByEvent.Clear();
+                _luaCountByEvent.Clear();
+            }
+
+            // 帧分解：Update 总时长 vs Draw+空闲
+            {
+                double updTotal = _lastUpdateTotalTicks * 1000.0 / freq;
+                double drawGap = _lastDrawGapTicks * 1000.0 / freq;
+                double covered = (_tItem + _tChar + _tApply + _tHull + _tAff) * 1000.0 / freq;
+                Diag2(string.Format(
+                    "  帧分解 | Update总={0:F1}ms | Draw+空闲={1:F1}ms | 帧时={2:F1}ms | Update内已测={3:F1}ms({4:F1}%)",
+                    updTotal, drawGap, ms, covered,
+                    updTotal > 0.01 ? covered * 100.0 / updTotal : 0));
+            }
+
+            // LightComponent 分解：它在 Item.Update 内部，看它占 Item 的多少
+            double lightMs = _tLight * 1000.0 / freq;
+            double lightContainedMs = _tLightContained * 1000.0 / freq;
+            if (_nLight > 0)
+            {
+                Diag2(string.Format(
+                    "  Light | 总={0:F2}ms({1}次) | 占Item={2:F1}% | 其中容器内={3:F2}ms({4}次) 占{5:F1}%",
+                    lightMs, _nLight,
+                    itemMs > 0.01 ? lightMs * 100.0 / itemMs : 0,
+                    lightContainedMs, _nLightContained,
+                    lightMs > 0.001 ? lightContainedMs * 100.0 / lightMs : 0));
+            }
+
+            Diag(string.Format(
+                "  归因 | Item={0:F1}ms({1}/{2:F1}%) Char={3:F1}ms({4}/{5:F1}%) Apply={6:F1}ms({7}/{8:F1}%) Hull={9:F1}ms({10}/{11:F1}%) Aff={12:F1}ms({13}/{14:F1}%) Draw={15:F1}ms({16}/{17:F1}%) | 覆盖={18:F1}% | 帧时={19:F1}ms",
+                itemMs, _nItem, itemMs * 100.0 / denomMs,
+                charMs, _nChar, charMs * 100.0 / denomMs,
+                applyMs, _nApply, applyMs * 100.0 / denomMs,
+                hullMs, _nHull, hullMs * 100.0 / denomMs,
+                affMs, _nAff, affMs * 100.0 / denomMs,
+                drawMs, _nDrawLast, drawMs * 100.0 / denomMs,
+                sumMs * 100.0 / denomMs,
+                denomMs));
+
+            // A2：卡顿前 2 秒内发生了什么（只读环形缓冲，不碰场景）
+            float nowSec = (float)_clock.Elapsed.TotalSeconds;
+            Diag("  事件 | " + DumpEvents(nowSec - 2f, nowSec, 12) +
+                 " | 本秒生成=" + _spawnThisSec);
+        }
+
+        private static string PerfTraceSummary()
+        {
+            if (!_perfPatched) return "未挂";
+            return string.Format("总帧={0} | 卡顿次数={1} | 窗口={2}帧 | Draw计时={3}",
+                _totalFrames, _dropCount, FrameWindow, _drawPatched ? "已挂" : "失败");
         }
 
         // ---------- Item / Hull Update 探针 ----------
@@ -374,8 +1686,11 @@ namespace XsStatusThrottle
                     new[] { typeof(float), typeof(Camera) });
                 if (itemUpdate != null)
                 {
-                    _harmony.Patch(itemUpdate, prefix: new HarmonyMethod(
-                        AccessTools.Method(typeof(StatusThrottlePlugin), nameof(ItemUpdateProbe))));
+                    _harmony.Patch(itemUpdate,
+                        prefix: new HarmonyMethod(
+                            AccessTools.Method(typeof(StatusThrottlePlugin), nameof(ItemUpdateProbe))),
+                        postfix: new HarmonyMethod(
+                            AccessTools.Method(typeof(StatusThrottlePlugin), nameof(ItemUpdateTimePostfix))));
                     _itemHullPatched++;
                 }
 
@@ -383,25 +1698,218 @@ namespace XsStatusThrottle
                     new[] { typeof(float), typeof(Camera) });
                 if (hullUpdate != null)
                 {
-                    _harmony.Patch(hullUpdate, prefix: new HarmonyMethod(
-                        AccessTools.Method(typeof(StatusThrottlePlugin), nameof(HullUpdatePrefix))));
+                    _harmony.Patch(hullUpdate,
+                        prefix: new HarmonyMethod(
+                            AccessTools.Method(typeof(StatusThrottlePlugin), nameof(HullUpdatePrefix))),
+                        postfix: new HarmonyMethod(
+                            AccessTools.Method(typeof(StatusThrottlePlugin), nameof(HullUpdateTimePostfix))));
                     _itemHullPatched++;
                 }
 
-                Diag("探针 | Item/Hull Update 已挂 " + _itemHullPatched + " 个");
+                // 拦截「访问已移除角色」的 get_StackTrace 黑洞
+                try
+                {
+                    var spGet = AccessTools.Property(typeof(Character), "SimPosition")?.GetGetMethod(true);
+                    if (spGet == null)
+                        spGet = AccessTools.Method(typeof(Character), "get_SimPosition");
+                    if (spGet != null)
+                    {
+                        _harmony.Patch(spGet, prefix: new HarmonyMethod(
+                            AccessTools.Method(typeof(StatusThrottlePlugin), nameof(SimPositionGuardPrefix))));
+                        Diag2("探针 | Character.get_SimPosition 已拦截（抑制 get_StackTrace）");
+                    }
+                    else Diag2("探针 | Character.get_SimPosition 未找到");
+                }
+                catch (Exception ex) { Diag2("探针 | SimPosition 挂载异常: " + ex.Message); }
+
+                // ---- 以下探针只在 diag=2 时挂载（正常游戏不需要，纯调查用）----
+                if (_diagLevel >= 2)
+                {
+                // GameSession 内部拆分：UpdateProjSpecific / Mission.Update / GameMode.Update
+                try
+                {
+                    int sub = 0;
+                    var proj = AccessTools.Method(typeof(GameSession), "UpdateProjSpecific", new[] { typeof(float) });
+                    if (proj != null)
+                    {
+                        _harmony.Patch(proj,
+                            prefix: new HarmonyMethod(AccessTools.Method(typeof(StatusThrottlePlugin), nameof(ProjPrefix))),
+                            postfix: new HarmonyMethod(AccessTools.Method(typeof(StatusThrottlePlugin), nameof(ProjPostfix))));
+                        sub++;
+                    }
+                    var mis = AccessTools.Method(typeof(Mission), "Update", new[] { typeof(float) });
+                    if (mis != null)
+                    {
+                        _harmony.Patch(mis,
+                            prefix: new HarmonyMethod(AccessTools.Method(typeof(StatusThrottlePlugin), nameof(MissionPrefix))),
+                            postfix: new HarmonyMethod(AccessTools.Method(typeof(StatusThrottlePlugin), nameof(MissionPostfix))));
+                        sub++;
+                    }
+                    var gmod = AccessTools.Method(typeof(GameMode), "Update", new[] { typeof(float) });
+                    if (gmod != null)
+                    {
+                        _harmony.Patch(gmod,
+                            prefix: new HarmonyMethod(AccessTools.Method(typeof(StatusThrottlePlugin), nameof(GameModePrefix))),
+                            postfix: new HarmonyMethod(AccessTools.Method(typeof(StatusThrottlePlugin), nameof(GameModePostfix))));
+                        sub++;
+                    }
+                    Diag2("探针 | GameSession 子项计时已挂 " + sub + "/3 个");
+                }
+                catch (Exception ex) { Diag2("探针 | GameSession 子项挂载异常: " + ex.Message); }
+
+                // EventManager.Update 计时：5~6 秒周期的 70ms 头号嫌疑
+                try
+                {
+                    var evUpd = AccessTools.Method(typeof(EventManager), "Update", new[] { typeof(float) });
+                    if (evUpd != null)
+                    {
+                        _harmony.Patch(evUpd,
+                            prefix: new HarmonyMethod(
+                                AccessTools.Method(typeof(StatusThrottlePlugin), nameof(EventMgrPrefix))),
+                            postfix: new HarmonyMethod(
+                                AccessTools.Method(typeof(StatusThrottlePlugin), nameof(EventMgrPostfix))));
+                        Diag2("探针 | EventManager.Update 计时已挂");
+                    }
+                    else Diag2("探针 | EventManager.Update 未找到");
+                }
+                catch (Exception ex) { Diag2("探针 | EventManager 挂载异常: " + ex.Message); }
+
+                // GameSession.Update 计时：包住 Mission/GameMode/EventManager
+                try
+                {
+                    var gsUpd = AccessTools.Method(typeof(GameSession), "Update", new[] { typeof(float) });
+                    if (gsUpd != null)
+                    {
+                        _harmony.Patch(gsUpd,
+                            prefix: new HarmonyMethod(
+                                AccessTools.Method(typeof(StatusThrottlePlugin), nameof(SessionPrefix))),
+                            postfix: new HarmonyMethod(
+                                AccessTools.Method(typeof(StatusThrottlePlugin), nameof(SessionPostfix))));
+                        Diag2("探针 | GameSession.Update 计时已挂");
+                    }
+                    else Diag2("探针 | GameSession.Update 未找到");
+                }
+                catch (Exception ex) { Diag2("探针 | GameSession 挂载异常: " + ex.Message); }
+
+                // LuaCs 事件分发计时：挂 EventService 里所有 Call(string, object[]) 重载
+                try
+                {
+                    int hooked = 0;
+                    foreach (var lm in typeof(Barotrauma.LuaCs.EventService).GetMethods(
+                        System.Reflection.BindingFlags.Instance |
+                        System.Reflection.BindingFlags.Public |
+                        System.Reflection.BindingFlags.NonPublic))
+                    {
+                        if (lm.Name != "Call") continue;
+                        var ps = lm.GetParameters();
+                        if (ps.Length != 2) continue;
+                        if (ps[0].ParameterType != typeof(string)) continue;
+                        try
+                        {
+                            _harmony.Patch(lm,
+                                prefix: new HarmonyMethod(
+                                    AccessTools.Method(typeof(StatusThrottlePlugin), nameof(LuaEventPrefix))),
+                                postfix: new HarmonyMethod(
+                                    AccessTools.Method(typeof(StatusThrottlePlugin), nameof(LuaEventPostfix))));
+                            hooked++;
+                        }
+                        catch { }
+                    }
+                    Diag2("探针 | LuaCs.EventService.Call 计时已挂 " + hooked + " 个");
+                }
+                catch (Exception ex) { Diag2("探针 | Lua 事件计时挂载异常: " + ex.Message); }
+
+                // LightComponent.Update 计时：验证「灯光组件」在 Item.Update 里占多少
+                var lightUpd = AccessTools.Method(typeof(Barotrauma.Items.Components.LightComponent), "Update",
+                    new[] { typeof(float), typeof(Camera) });
+                if (lightUpd != null)
+                {
+                    try
+                    {
+                        _harmony.Patch(lightUpd,
+                            prefix: new HarmonyMethod(
+                                AccessTools.Method(typeof(StatusThrottlePlugin), nameof(LightUpdatePrefix))),
+                            postfix: new HarmonyMethod(
+                                AccessTools.Method(typeof(StatusThrottlePlugin), nameof(LightUpdatePostfix))));
+                        Diag2("探针 | LightComponent.Update 计时已挂");
+                    }
+                    catch (Exception ex) { Diag2("探针 | LightComponent 挂载异常: " + ex.Message); }
+                }
+                else Diag2("探针 | LightComponent.Update 未找到");
+                }
+
+                Diag2("探针 | Item/Hull Update 已挂 " + _itemHullPatched + " 个");
             }
             catch (Exception e)
             {
-                Diag("探针 | Item/Hull 挂载失败: " + e.Message);
+                Diag2("探针 | Item/Hull 挂载失败: " + e.Message);
             }
         }
 
-        private static bool ItemUpdateProbe(Item __instance, ref float deltaTime)
+        private static bool ItemUpdateProbe(Item __instance, ref float deltaTime, out long __state)
         {
+            __state = Stopwatch.GetTimestamp();
             _itemUpdateCalls++;
             return ItemUpdatePrefix(__instance, ref deltaTime);
         }
-        private static void HullUpdatePrefix() { _hullUpdateCalls++; }
+
+        private static void ItemUpdateTimePostfix(Item __instance, long __state)
+        {
+            long d = Stopwatch.GetTimestamp() - __state;
+            _tItem += d;
+            _nItem++;
+
+            // 物品清册：累计每个 Prefab 的 Update 次数（只加计数，零额外分配）
+            try
+            {
+                if (__instance != null && __instance.Prefab != null)
+                {
+                    Identifier pk = __instance.Prefab.Identifier;
+                    long pc;
+                    _prefabUpdates.TryGetValue(pk, out pc);
+                    _prefabUpdates[pk] = pc + 1;
+                }
+            }
+            catch { }
+
+            // 采样条件：本帧已经烧掉 30ms 以上（这才是真卡顿帧），
+            // 不再依赖「上一帧是否卡顿」的跨帧状态（那会漏掉不连续的卡顿）。
+            if (__instance == null) return;
+            long elapsedMs = (Stopwatch.GetTimestamp() - _frameStartTicks) * 1000L / Stopwatch.Frequency;
+            if (elapsedMs < 30L) return;
+            try
+            {
+                Identifier key = default;
+                if (__instance.Prefab != null) key = __instance.Prefab.Identifier;
+
+                long t, c;
+                if (_tickByType.TryGetValue(key, out t))
+                {
+                    _tickByType[key] = t + d;
+                    _countByType.TryGetValue(key, out c);
+                    _countByType[key] = c + 1;
+                }
+                else
+                {
+                    if (_typeOrder.Count >= 500) return;   // 上限保护
+                    _tickByType[key] = d;
+                    _countByType[key] = 1;
+                    _typeOrder.Add(key);
+                }
+            }
+            catch { }
+        }
+        private static void HullUpdatePrefix(out long __state)
+        {
+            __state = Stopwatch.GetTimestamp();
+            _hullUpdateCalls++;
+        }
+
+        private static void HullUpdateTimePostfix(long __state)
+        {
+            _tHull += Stopwatch.GetTimestamp() - __state;
+            _nHull++;
+        }
 
         private static string ItemHullSummary()
         {
@@ -426,29 +1934,74 @@ namespace XsStatusThrottle
                 var upd = AccessTools.Method(typeof(Affliction), "Update");
                 if (upd != null)
                 {
-                    _harmony.Patch(upd, prefix: new HarmonyMethod(
-                        AccessTools.Method(typeof(StatusThrottlePlugin), nameof(AffUpdatePrefix))));
+                    _harmony.Patch(upd,
+                        prefix: new HarmonyMethod(
+                            AccessTools.Method(typeof(StatusThrottlePlugin), nameof(AffUpdatePrefix))),
+                        postfix: new HarmonyMethod(
+                            AccessTools.Method(typeof(StatusThrottlePlugin), nameof(AffTimePostfix))));
                     _affPatched++;
                 }
 
                 var apply = AccessTools.Method(typeof(Affliction), "ApplyStatusEffect");
                 if (apply != null)
                 {
-                    _harmony.Patch(apply, prefix: new HarmonyMethod(
-                        AccessTools.Method(typeof(StatusThrottlePlugin), nameof(AffApplyPrefix))));
+                    _harmony.Patch(apply,
+                        prefix: new HarmonyMethod(
+                            AccessTools.Method(typeof(StatusThrottlePlugin), nameof(AffApplyPrefix))),
+                        postfix: new HarmonyMethod(
+                            AccessTools.Method(typeof(StatusThrottlePlugin), nameof(AffTimePostfix))));
                     _affPatched++;
                 }
 
-                Diag("探针 | Affliction 已挂 " + _affPatched + " 个（Update / ApplyStatusEffect）");
+                Diag2("探针 | Affliction 已挂 " + _affPatched + " 个（Update / ApplyStatusEffect）");
             }
             catch (Exception e)
             {
-                Diag("探针 | Affliction 挂载失败: " + e.Message);
+                Diag2("探针 | Affliction 挂载失败: " + e.Message);
             }
         }
 
-        private static void AffUpdatePrefix() { _affUpdateCalls++; }
-        private static void AffApplyPrefix() { _affApplyCalls++; }
+        private static void AffUpdatePrefix(out long __state)
+        {
+            __state = Stopwatch.GetTimestamp();
+            _affUpdateCalls++;
+        }
+
+        private static void AffApplyPrefix(out long __state)
+        {
+            __state = Stopwatch.GetTimestamp();
+            _affApplyCalls++;
+        }
+
+        private static void AffTimePostfix(long __state)
+        {
+            _tAff += Stopwatch.GetTimestamp() - __state;
+            _nAff++;
+        }
+
+        private static void CharUpdateTimePrefix(out long __state)
+        {
+            __state = Stopwatch.GetTimestamp();
+            _nChar++;
+        }
+
+        private static void CharUpdateTimePostfix(long __state)
+        {
+            _tChar += Stopwatch.GetTimestamp() - __state;
+        }
+
+        private static void DrawTimePrefix(out long __state)
+        {
+            _tDraw = 0;                 // 每帧 Draw 从这里重新计时（清零点必须在这里，不能在 Update 里）
+            _nDraw = 0;
+            __state = Stopwatch.GetTimestamp();
+            _nDraw++;
+        }
+
+        private static void DrawTimePostfix(long __state)
+        {
+            _tDraw += Stopwatch.GetTimestamp() - __state;
+        }
 
         private static string AffSummary()
         {
@@ -519,10 +2072,51 @@ namespace XsStatusThrottle
                         int sp;
                         if (int.TryParse(val, out sp)) _itemSpread = (sp == 2 || sp == 4 || sp == 8 || sp == 16) ? sp : 0;
                     }
+                    else if (key.Equals("itemSpreadAccum", StringComparison.OrdinalIgnoreCase))
+                    {
+                        int ac;
+                        if (int.TryParse(val, out ac)) _itemSpreadAccum = (ac == 0) ? 0 : 1;
+                        // 模式变了要清缓存，否则旧判定残留
+                        if (_itemArraysReady)
+                            for (int i = 0; i < ItemIdSlots; i++) _itemCriticalById[i] = -1;
+                    }
                     else if (key.Equals("statusEnabled", StringComparison.OrdinalIgnoreCase))
                     {
                         bool b;
                         if (bool.TryParse(val, out b)) _enabled = b;
+                    }
+                    else if (key.Equals("behaviorExempt", StringComparison.OrdinalIgnoreCase))
+                    {
+                        // 1=可手持/武器/弹丸/引信/推进器 的效果永不节流（默认开）
+                        // 0=关掉，恢复成纯关键词黑名单（帧率会再高一点，但射速/引信有风险）
+                        int be;
+                        if (int.TryParse(val, out be)) _behaviorExemptOn = be != 0;
+                    }
+                    else if (key.Equals("modAttrib", StringComparison.OrdinalIgnoreCase))
+                    {
+                        // 1=启用模组级耗时归因（会额外挂最多 120 个 patch，只在排查时开）
+                        int ma;
+                        if (int.TryParse(val, out ma)) _modAttribOn = ma != 0;
+                    }
+                    else if (key.Equals("itemsCacheTtl", StringComparison.OrdinalIgnoreCase))
+                    {
+                        float ttl;
+                        if (float.TryParse(val, out ttl))
+                        {
+                            try { XsCore.GetItemsCachePlugin.SetTtl(ttl); } catch { }
+                        }
+                    }
+                    else if (key.Equals("diag", StringComparison.OrdinalIgnoreCase))
+                    {
+                        // 0=关 1=基础(默认) 2=全量。2 会明显增加日志量与磁盘 IO
+                        int dg;
+                        if (int.TryParse(val, out dg)) _diagLevel = Math.Max(0, Math.Min(2, dg));
+                    }
+                    else if (key.Equals("payloadExempt", StringComparison.OrdinalIgnoreCase))
+                    {
+                        // 1=带 Affliction / Explosion 的效果永不节流（默认开，防每秒伤害被拖慢）
+                        int pe;
+                        if (int.TryParse(val, out pe)) _payloadExemptOn = pe != 0;
                     }
                 }
             }
@@ -905,6 +2499,30 @@ namespace XsStatusThrottle
 
                 if (!ShouldThrottle(sig, typeStr)) return true;
 
+                // ★ 行为豁免：可手持 / 武器 / 弹丸 / 引信 / 推进器 的效果永不节流。
+                //   这些物品的每帧状态就是游戏行为本身（射速、投掷、引信、推进姿态）。
+                if (_behaviorExemptOn && IsBehaviorEntity(entity))
+                {
+                    _behaviorExempt++;
+                    return true;
+                }
+
+                // ★ 载荷豁免：带 Affliction / Explosion 的效果永不节流。
+                //   每秒中毒、燃烧、辐射、腐蚀全靠每帧累加，节流同样慢 60 倍。
+                if (_payloadExemptOn && HasStatefulPayload(__instance))
+                {
+                    _payloadExempt++;
+                    return true;
+                }
+
+                // ★ 计时器/资源型效果永不节流：手雷引信、电池、燃料、激光充能。
+                //   拦了就是「每秒扣耐久」变慢 60 倍 → 手雷丢出去不炸、电池掉不下来。
+                if (ChangesConditionOrCharge(__instance))
+                {
+                    _timerExempt++;
+                    return true;
+                }
+
                 float last;
                 if (_lastRun.TryGetValue(__instance, out last) && (now - last) < _throttle)
                 {
@@ -954,14 +2572,78 @@ namespace XsStatusThrottle
         private static void DumpStats(float now)
         {
             Diag(string.Format(
-                "统计 | 模式={0}({1}) | calls={2} | blocked={3} | 短间隔被压={4} | 拦截率={5:F1}% | 活跃实例={6} | 不同签名={7} | 节流表={8}",
+                "统计 | 模式={0}({1}) | calls={2} | blocked={3} | 短间隔被压={4} | 拦截率={5:F1}% | 活跃实例={6} | 不同签名={7} | 节流表={8} | 计时器豁免={9} | 行为豁免={10}({11} 种) | 载荷豁免={12}",
                 ModeName(), _mode, _calls, _blocked, _shortPressed,
                 _calls > 0 ? (_blocked * 100.0 / _calls) : 0,
-                _allInstances.Count, _bySig.Count, _lastRun.Count));
+                _allInstances.Count, _bySig.Count, _lastRun.Count, _timerExempt,
+                _behaviorExempt, _behaviorPrefabSeen.Count, _payloadExempt));
 
-            Diag("探针 | AddNearbyTargets " + NearbySummary());
-            Diag("探针 | " + AffSummary());
-            Diag("探针 | " + ItemHullSummary());
+            Diag2("探针 | AddNearbyTargets " + NearbySummary());
+            Diag2("探针 | " + AffSummary());
+            Diag2("探针 | " + ItemHullSummary());
+            Diag("诊断 | " + PerfTraceSummary());
+            Diag("事件 | " + EventSummary());
+            DumpEnginePerf();
+            ReportModAttrib((float)_clock.Elapsed.TotalSeconds);
+
+            // 豁免名单：按组件能力自动判定出来的「行为类」prefab（供人工核对，不是硬编码）
+            if (_behaviorPrefabSeen.Count > 0)
+            {
+                var list = _behaviorPrefabSeen.OrderBy(s => s, StringComparer.Ordinal).Take(40).ToList();
+                Diag("豁免名单(行为) | " + _behaviorPrefabSeen.Count + " 种 | " + string.Join(", ", list.ToArray()));
+            }
+
+            // 未识别组件 TOP：被判定为「非行为」的物品上挂了什么组件 —— 适配漏什么这里会自己冒出来
+            if (_compTypeTally.Count > 0)
+            {
+                var top2 = _compTypeTally.OrderByDescending(kv => kv.Value).Take(15).ToList();
+                var sb2 = new System.Text.StringBuilder();
+                sb2.Append("未识别组件TOP15 | ");
+                for (int i = 0; i < top2.Count; i++)
+                {
+                    if (i > 0) sb2.Append(", ");
+                    sb2.Append(top2[i].Key).Append('=').Append(top2[i].Value);
+                }
+                Diag2(sb2.ToString());
+            }
+
+            // ---------- 物品清册：类型 → 组件 → 实例数 → Update 次数 ----------
+            // 给「反向白名单」提供依据：哪类物品在常态更新、它挂了什么组件。
+            if (_prefabComps.Count > 0)
+            {
+                var sorted = _prefabInstances
+                    .OrderByDescending(kv =>
+                    {
+                        long u;
+                        return _prefabUpdates.TryGetValue(kv.Key, out u) ? u : 0;
+                    })
+                    .Take(20)
+                    .ToList();
+
+                long totalInst = 0;
+                foreach (var kv in _prefabInstances) totalInst += kv.Value;
+                Diag2(string.Format("物品清册 | 共 {0} 类 | 实例合计 {1} | TOP20 按 Update 次数排",
+                    _prefabComps.Count, totalInst));
+
+                for (int i = 0; i < sorted.Count; i++)
+                {
+                    Identifier k = sorted[i].Key;
+                    string keyName;
+                    try { keyName = k.ToString(); } catch { keyName = "?"; }
+                    if (string.IsNullOrEmpty(keyName)) keyName = "(默认)";
+                    if (keyName.Length > 22) keyName = keyName.Substring(0, 22);
+
+                    long upd;
+                    _prefabUpdates.TryGetValue(k, out upd);
+                    string comps;
+                    _prefabComps.TryGetValue(k, out comps);
+                    if (comps != null && comps.Length > 58) comps = comps.Substring(0, 58) + "...";
+
+                    Diag2(string.Format("  #{0,-2} {1,-22} 实例={2,-4} Update={3,-7} [{4}]",
+                        i + 1, keyName, sorted[i].Value, upd, comps));
+                }
+            }
+
             int bucketCount = 0, critCount = 0, accumCount = 0;
             if (_itemArraysReady)
             {
@@ -972,8 +2654,24 @@ namespace XsStatusThrottle
                     if (_itemAccumById[i] > 0f) accumCount++;
                 }
             }
-            Diag(string.Format("分散 | itemSpread={0} | 有累积={1} | 已分桶={2} | 关键设备={3} | 数组就绪={4}",
-                _itemSpread, accumCount, bucketCount, critCount, _itemArraysReady));
+            Diag2(string.Format("分散 | itemSpread={0} | 模式={1} | 有累积={2} | 已分桶={3} | 关键设备={4} | 数组就绪={5}",
+                _itemSpread, _itemSpreadAccum != 0 ? "累积" : "不累积",
+                accumCount, bucketCount, critCount, _itemArraysReady));
+
+            // 诊断：被跳过最多的 20 个物品
+            if (_skipStats.Count > 0)
+            {
+                var top = _skipStats.OrderByDescending(kv => kv.Value).Take(20).ToList();
+                var sb = new System.Text.StringBuilder();
+                sb.Append("跳过TOP20 | ");
+                for (int i = 0; i < top.Count; i++)
+                {
+                    if (i > 0) sb.Append(", ");
+                    sb.Append(top[i].Key).Append("=").Append(top[i].Value);
+                }
+                Diag2(sb.ToString());
+                _skipStats.Clear();
+            }
             Diag("帧率 | " + FpsText());
 
             if (_bySig.Count == 0) return;

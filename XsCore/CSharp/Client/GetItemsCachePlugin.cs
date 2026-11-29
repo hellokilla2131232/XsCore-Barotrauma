@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Reflection;
 using Barotrauma;
 using Barotrauma.LuaCs;
@@ -25,8 +26,88 @@ namespace XsCore
     /// </summary>
     public class GetItemsCachePlugin : IAssemblyPlugin
     {
-        private const float CacheTTL = 0.5f;
+        // B1：TTL 可配。默认 0.5s，AI 物品记忆没必要每帧刷新（朋友建议 0.2~1.0 都可接受）。
+        private static float CacheTTL = 0.5f;
+        private static float CacheTTLMin = 0.10f;
+        private static float CacheTTLMax = 3.00f;
         private const float SweepInterval = 10f;
+
+        // 配置从 AILod.cfg 读（和另两个插件共用同一份，用户只改一个文件）
+        private static string _cfgPath;
+        private static DateTime _cfgWriteTime = DateTime.MinValue;
+        private static float _lastCfgCheck;
+
+        private static void LoadConfig()
+        {
+            try
+            {
+                if (string.IsNullOrEmpty(_cfgPath))
+                {
+                    // 跟随 mod 目录：本插件在 LocalMods\XsCore\CSharp\Client\
+                    string baseDir = AppDomain.CurrentDomain.BaseDirectory;
+                    string cand = null;
+                    // LuaCs 会用 mod 目录当基准，逐个候选试
+                    foreach (var d in new[]
+                    {
+                        Path.Combine(baseDir, "..", ".."),
+                        Path.Combine(baseDir, ".."),
+                        baseDir
+                    })
+                    {
+                        try
+                        {
+                            string p = Path.GetFullPath(Path.Combine(d, "AILod.cfg"));
+                            if (File.Exists(p)) { cand = p; break; }
+                        }
+                        catch { }
+                    }
+                    if (cand == null) return;
+                    _cfgPath = cand;
+                }
+                if (!File.Exists(_cfgPath)) return;
+
+                try { _cfgWriteTime = File.GetLastWriteTime(_cfgPath); } catch { }
+
+                foreach (var raw in File.ReadAllLines(_cfgPath))
+                {
+                    string line = raw.Trim();
+                    if (line.Length == 0 || line.StartsWith("#")) continue;
+                    int eq = line.IndexOf('=');
+                    if (eq <= 0) continue;
+                    string key = line.Substring(0, eq).Trim();
+                    string val = line.Substring(eq + 1).Trim();
+
+                    if (key.Equals("itemsCacheTtl", StringComparison.OrdinalIgnoreCase))
+                    {
+                        float t;
+                        if (float.TryParse(val, out t))
+                        {
+                            CacheTTL = Math.Max(CacheTTLMin, Math.Min(CacheTTLMax, t));
+                        }
+                    }
+                    else if (key.Equals("itemsCacheEnabled", StringComparison.OrdinalIgnoreCase))
+                    {
+                        int e;
+                        if (int.TryParse(val, out e)) _enabled = e != 0;
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                LuaCsLogger.LogError("[XsGetItemsCache] 读配置失败: " + ex.Message);
+            }
+        }
+
+        private static bool _enabled = true;
+        public static bool IsEnabled() { return _enabled; }
+        public static float GetTtl() { return CacheTTL; }
+        public static void SetTtl(float v)
+        {
+            CacheTTL = Math.Max(CacheTTLMin, Math.Min(CacheTTLMax, v));
+        }
+        public static void SetEnabled(bool v) { _enabled = v; }
+        public static float GetTtlMin() { return CacheTTLMin; }
+        public static float GetTtlMax() { return CacheTTLMax; }
 
         private static readonly Dictionary<Submarine, (List<Item> items, float stamp)> Cache
             = new Dictionary<Submarine, (List<Item>, float)>();
@@ -43,14 +124,17 @@ namespace XsCore
             _harmony = new Harmony("xs.getitems.cache");
             _harmony.PatchAll(typeof(GetItemsCachePlugin).Assembly);
 
+            LoadConfig();
+
             LuaCsLogger.Log(
-                $"[XsGetItemsCache] 初始化 | TTL={CacheTTL:F2}s | " +
+                $"[XsGetItemsCache] 初始化 | TTL={CacheTTL:F2}s | 启用={_enabled} | " +
                 "缓存 Submarine.GetItems，所有 AI 共享");
         }
 
         public void OnLoadCompleted()
         {
-            LuaCsLogger.Log("[XsGetItemsCache] 已加载");
+            LoadConfig();
+            LuaCsLogger.Log($"[XsGetItemsCache] 已加载 | TTL={CacheTTL:F2}s | 启用={_enabled}");
         }
 
         public void PreInitPatching() { }
@@ -78,6 +162,21 @@ namespace XsCore
         private static void TickHousekeeping()
         {
             float now = (float)Timing.TotalTime;
+
+            // 和另两个插件同节奏：5 秒查一次配置文件改动
+            if (now - _lastCfgCheck >= 5f)
+            {
+                _lastCfgCheck = now;
+                try
+                {
+                    if (!string.IsNullOrEmpty(_cfgPath) && File.Exists(_cfgPath))
+                    {
+                        DateTime wt = File.GetLastWriteTime(_cfgPath);
+                        if (wt != _cfgWriteTime) LoadConfig();
+                    }
+                }
+                catch { }
+            }
 
             if (now >= _nextSweep)
             {
@@ -156,6 +255,7 @@ namespace XsCore
         static bool Prefix(Submarine __instance, bool alsoFromConnectedSubs, ref List<Item> __result)
         {
             if (!alsoFromConnectedSubs) return true;
+            if (!GetItemsCachePlugin.IsEnabled()) return true;
 
             if (GetItemsCachePlugin.TryGet(__instance, out var cached))
             {

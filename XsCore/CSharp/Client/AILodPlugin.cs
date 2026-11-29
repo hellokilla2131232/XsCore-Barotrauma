@@ -40,9 +40,12 @@ namespace XsAILod
         private static Harmony _harmony;
 
         private static bool _enabled = true;
-        private static float _farRadius = 6000f;
+        private static float _farRadius = 2000f;
         private static float _idleInterval = 0.25f;   // 闲置 AI 每 0.25 秒更新一次（4Hz）
-        private static float _movingSpeed = 0.5f;     // CurrentSpeed 超过这个值算「在移动」，不降频
+        // ★ 原值 0.5f 太高：NPC 起步/慢走的 CurrentSpeed 往往只有 0.1~0.3，
+        //   会被误判成「静止」而进入降频，表现就是「走向炮台途中一顿一顿地平移」。
+        //   降到 0.05f：只要真的在动就不降频，只有几乎完全不动才算静止。
+        private static float _movingSpeed = 0.01f;    // CurrentSpeed 超过这个值算「在移动」，不降频
 
         // ---- 配置文件（AILod.cfg，游戏根目录）----
         private const string ConfigFileName = "AILod.cfg";
@@ -81,6 +84,30 @@ namespace XsAILod
         }
 
         private static readonly Dictionary<Character, float> _next = new Dictionary<Character, float>();
+
+        // ★ 滞回状态：记录每个角色「当前是否处于降频」。
+        //   没有它的话，角色在 farRadius 边界上来回走（或玩家在动），
+        //   距离会在阈值两侧反复跳变 → 降频/全速每帧切换 → 表现为「边缘抽抽平移」。
+        private static readonly Dictionary<Character, bool> _isLod = new Dictionary<Character, bool>();
+        private static long _lodFlips;      // 边界切换次数（诊断用）
+        private static long _moveExit;      // 因「降频中仍在移动」而退出降频的次数
+        private const float LodExitRatio = 0.85f;   // 退出降频阈值 = 进入阈值 × 0.85（死区 15%）
+
+        // ★ 平滑状态切换：切换一次后至少维持 LodMinHoldSec 秒。
+        //   鹰桑的说法：「切换状态是要 CD 的」，否则仍会在死区边缘反复跳。
+        private static readonly Dictionary<Character, float> _lodSwitchAt
+            = new Dictionary<Character, float>();
+        private const float LodMinHoldSec = 1.5f;
+
+        // ★ 降频期间的位置检测：如果它在降频状态下仍然位移了，说明它在动，
+        //   立刻退出降频。这是「慢走一段距离」最后一道保险 ——
+        //   速度读数为 0（起步瞬间/物理未更新）但实际位置在变的场合，只有它能兜住。
+        private static readonly Dictionary<Character, Vector2> _lodPos
+            = new Dictionary<Character, Vector2>();
+        private const float LodMoveExitSq = 36f;   // 位移平方 > 36（即移动超过 6px）→ 退出降频
+
+        // ★ 视野硬保护：这个距离以内永远不降频（切换不该发生在玩家看得见的地方）
+        private const float LodViewGuardPx = 900f;
         private static readonly Stopwatch _clock = Stopwatch.StartNew();
 
         private static long _skipped;
@@ -95,6 +122,15 @@ namespace XsAILod
             = new Dictionary<EnemyAIController, int>();
         private static long _targetSkipped;
         private static long _targetPassed;
+        private static long _targetWake;                                    // 受伤唤醒次数
+        // 实测「目标重算间隔」= 两层节流相乘的真实结果（跳过时不调用，档位是相乘不是相加）
+        //   近距（Character.Update 不跳过）：3 帧 ≈ 50ms
+        //   远距（Character.Update 250ms 一次）：3 × 250ms ≈ 750ms
+        private static readonly Dictionary<EnemyAIController, float> _targetLastAt
+            = new Dictionary<EnemyAIController, float>();
+        private static float _targetMaxGap;
+        private static readonly Dictionary<Character, float> _targetHealth
+            = new Dictionary<Character, float>();
         private static float _nextTargetLog;
         private static long _passed;
         private static int _patched;
@@ -119,10 +155,13 @@ namespace XsAILod
         private static System.Reflection.PropertyInfo _hpProp;
 
         // 漏斗计数：看五个条件各自淘汰了多少
+        private static long _prefixHits; // Prefix 被调用次数（验证 patch 是否真的挂上）
         private static long _entered;    // 进入 Prefix 的总次数
         private static long _notPlayer;  // 通过「非玩家」检查
         private static long _hasAI;      // 通过「有 AIController」
-        private static long _alive;      // 通过「活着」
+        private static long _alive;
+        private static long _pressureOk;   // 通过「不在加压环境」      // 通过「活着」
+        private static long _operatingOk; // 正在操作设备（SelectedItem/Construction 非空）
         private static long _idleOk;     // 通过「AIState = Idle」
         private static long _speedOk;    // 通过「速度 <= 阈值」
         private static long _distOk;     // 通过「距离 > 远场半径」
@@ -167,18 +206,60 @@ namespace XsAILod
         }
 
         // ---------- 诊断日志（控制台不好搜，直接写文件）----------
+        // 诊断等级与 StatusThrottle 保持一致：0=关 1=基础(默认) 2=全量
+        private static int _diagLevel = 1;
+        private const long DiagMaxBytes = 1L * 1024 * 1024;   // 1 MB
+        private static long _diagBytes = -1;
+
         private static void Diag(string msg)
+        {
+            if (_diagLevel < 1) return;
+            DiagWrite(msg);
+        }
+
+        /// <summary>只在诊断等级 2 时输出（调查用）。</summary>
+        private static void Diag2(string msg)
+        {
+            if (_diagLevel < 2) return;
+            DiagWrite(msg);
+        }
+
+        private static void DiagWrite(string msg)
         {
             try
             {
                 string dir = Path.GetDirectoryName(ConfigPath);
                 if (string.IsNullOrEmpty(dir)) dir = ".";
                 string path = Path.Combine(dir, "AILod_diag.log");
-                File.AppendAllText(path,
-                    $"[{DateTime.Now:HH:mm:ss}] {msg}\n",
-                    new UTF8Encoding(false));
+
+                if (_diagBytes < 0)
+                {
+                    try { _diagBytes = File.Exists(path) ? new FileInfo(path).Length : 0; }
+                    catch { _diagBytes = 0; }
+                }
+
+                string line = $"[{DateTime.Now:HH:mm:ss}] {msg}\n";
+
+                if (_diagBytes > DiagMaxBytes)
+                {
+                    File.WriteAllText(path,
+                        $"[{DateTime.Now:HH:mm:ss}] === 日志达到 {DiagMaxBytes:N0} 字节，已截断重建 ===\n" + line,
+                        new UTF8Encoding(false));
+                    _diagBytes = line.Length;
+                    return;
+                }
+
+                File.AppendAllText(path, line, new UTF8Encoding(false));
+                _diagBytes += line.Length;
             }
             catch { }
+        }
+
+        // 同时写诊断文件和控制台 —— 低频统计用这个，高频日志仍用 Diag（只写文件）
+        private static void DiagAndLog(string msg)
+        {
+            Diag(msg);
+            try { LuaCsLogger.Log(msg); } catch { }
         }
 
         // ---------- 首次启动时创建默认配置文件 ----------
@@ -262,6 +343,14 @@ namespace XsAILod
                         case "movingSpeed":
                             if (float.TryParse(val, out float ms) && ms >= 0f) { _movingSpeed = ms; changed = true; }
                             break;
+                        case "diag":
+                            if (int.TryParse(val, out int dg)) _diagLevel = Math.Max(0, Math.Min(2, dg));
+                            break;
+                        case "targetInterval":
+                            // 目标选择节流：每 N 帧才重算一次 EnemyAIController.UpdateTargets
+                            // N=1 等于关闭（每帧都算）；3 省 66%；6 省 83% 但敌人换目标会明显迟钝
+                            if (int.TryParse(val, out int ti) && ti >= 1 && ti <= 12) { _targetInterval = ti; changed = true; }
+                            break;
                     }
                 }
 
@@ -291,21 +380,36 @@ namespace XsAILod
                 var prefix = new HarmonyMethod(
                     AccessTools.Method(typeof(AILodPlugin), nameof(Prefix)));
 
-                foreach (var m in typeof(Character).GetMethods(flags))
+                // ★ 关键：AI 角色实际执行的是 AICharacter.Update（override），
+                //   挂在 Character.Update 上的 patch 对虚调用不生效 —— Prefix 一次都不会跑。
+                //   所以直接挂所有「Character 子类自己声明的 Update」。
+                int tried = 0;
+                foreach (var t in typeof(Character).Assembly.GetTypes())
                 {
-                    if (m.Name != "Update") continue;
                     try
                     {
-                        _harmony.Patch(m, prefix: prefix);
-                        _patched++;
+                        if (!typeof(Character).IsAssignableFrom(t)) continue;
+                        foreach (var m in t.GetMethods(flags))
+                        {
+                            if (m.Name != "Update") continue;
+                            if (m.DeclaringType != t) continue;   // 只要自己声明的，排除继承来的
+                            tried++;
+                            try
+                            {
+                                _harmony.Patch(m, prefix: prefix);
+                                _patched++;
+                                Diag($"  patch 成功: {t.Name}.Update");
+                            }
+                            catch (Exception e)
+                            {
+                                Diag($"  patch 失败: {t.Name}.Update → {e.Message}");
+                            }
+                        }
                     }
-                    catch (Exception e)
-                    {
-                        LuaCsLogger.LogError("[XsAILod] patch Update 失败: " + e.Message);
-                    }
+                    catch { }
                 }
 
-                Diag($"PatchAll: Character.Update 处理完 | patch {_patched} 个");
+                Diag($"PatchAll: Character 子类 Update 处理完 | 扫描 {tried} 个 | patch 成功 {_patched} 个");
 
                 // 顺手挂上 EnemyAIController.UpdateTargets 节流
                 try
@@ -370,12 +474,38 @@ namespace XsAILod
                     {
                         LuaCsLogger.Log(
                             $"[XsTargetThrottle] 统计 | 跳过 {_targetSkipped} | 通过 {_targetPassed} | " +
-                            $"跳过率 {(_targetSkipped * 100.0 / total):F1}% | 计时表 {_targetFrames.Count} 个");
+                            $"跳过率 {(_targetSkipped * 100.0 / total):F1}% | 受伤唤醒 {_targetWake} | " +
+                            $"间隔 {_targetInterval} 帧 | 最大重算间隔 {_targetMaxGap * 1000f:F0}ms | 计时表 {_targetFrames.Count} 个");
                     }
                 }
 
                 _targetFrames.TryGetValue(__instance, out int f);
                 f++;
+
+                // ★ 受伤唤醒：血量掉了就立刻重算目标，不再等满 N 帧。
+                //   和 Character.Update 那层的 _damagedWake 对齐，避免「打了它一下，
+                //   它还在拿上一次的目标列表」这种不对称。
+                try
+                {
+                    Character tc = __instance.Character;
+                    if (tc != null)
+                    {
+                        float hp = GetHealth(tc);
+                        float lastHp;
+                        if (_targetHealth.TryGetValue(tc, out lastHp) && hp < lastHp - 0.0001f)
+                        {
+                            _targetHealth[tc] = hp;
+                            f = _targetInterval;      // 直接放行这一次
+                            _targetWake++;
+                        }
+                        else
+                        {
+                            _targetHealth[tc] = hp;
+                        }
+                        if (_targetHealth.Count > 3000) _targetHealth.Clear();
+                    }
+                }
+                catch { }
 
                 if (f < _targetInterval)
                 {
@@ -386,6 +516,20 @@ namespace XsAILod
 
                 _targetFrames[__instance] = 0;
                 _targetPassed++;
+
+                // 实测这次真正重算目标，离上一次隔了多久（把「理论值」换成真数字）
+                try
+                {
+                    float prev;
+                    if (_targetLastAt.TryGetValue(__instance, out prev))
+                    {
+                        float gap = now - prev;
+                        if (gap > _targetMaxGap) _targetMaxGap = gap;
+                    }
+                    _targetLastAt[__instance] = now;
+                    if (_targetLastAt.Count > 3000) _targetLastAt.Clear();
+                }
+                catch { }
                 if (_targetFrames.Count > 3000) _targetFrames.Clear();
                 return true;
             }
@@ -399,37 +543,18 @@ namespace XsAILod
         private static System.Reflection.PropertyInfo _speedProp;
         private static readonly object _speedLock = new object();
 
+        // CurrentSpeed 是 public 属性，直接读 —— 原实现走 PropertyInfo.GetValue
+        // 会 float 装箱再 Convert.ToSingle 拆箱，每帧上千次调用时开销明显。
         private static float GetSpeed(Character c)
         {
-            try
-            {
-                if (_speedProp == null)
-                {
-                    lock (_speedLock)
-                    {
-                        if (_speedProp == null)
-                            _speedProp = typeof(Character).GetProperty("CurrentSpeed");
-                    }
-                }
-                if (_speedProp == null) return 0f;
-                object v = _speedProp.GetValue(c);
-                if (v == null) return 0f;
-                return Convert.ToSingle(v);
-            }
+            try { return c.CurrentSpeed; }
             catch { return 0f; }
         }
 
         // ---------- 反射读血量（0~1） ----------
         private static float GetHealth(Character c)
         {
-            try
-            {
-                if (_hpProp == null)
-                    _hpProp = typeof(Character).GetProperty("HealthPercentage");
-                if (_hpProp == null) return 1f;
-                object v = _hpProp.GetValue(c);
-                return v == null ? 1f : Convert.ToSingle(v);
-            }
+            try { return c.HealthPercentage; }
             catch { return 1f; }
         }
 
@@ -529,7 +654,10 @@ namespace XsAILod
                 if (teamDamaged || enemyAttacking)
                 {
                     _combatUntil = now + CombatHoldSeconds;
-                    Diag($"战斗触发 | 掉血={teamDamaged} | 怪物攻击={enemyAttacking}");
+                    // 只在「从非战斗变成战斗」时记一条 —— 原来每 0.5 秒一条，一小时 7200 行
+                    bool wasCombat = (now < _combatUntil - CombatHoldSeconds + 0.01f);
+                    if (!wasCombat)
+                        Diag2($"战斗触发 | 掉血={teamDamaged} | 怪物攻击={enemyAttacking}");
                 }
 
                 bool wasIn = _inCombat;
@@ -549,16 +677,43 @@ namespace XsAILod
         }
 
         // ---------- 到最近玩家的距离 ----------
+        // 原来每个 AI 都遍历全场角色（30 AI × 50 角色 = 1500 次/帧），
+        // 只为了挑出那 1~4 个玩家。改成缓存玩家位置，200ms 刷新一次。
+        private static readonly List<Vector2> _playerPos = new List<Vector2>(8);
+        private static float _playerPosAt = -999f;
+
+        private static void RefreshPlayerPositions()
+        {
+            float now = (float)_clock.Elapsed.TotalSeconds;
+            if (now - _playerPosAt < 0.2f) return;
+            _playerPosAt = now;
+            _playerPos.Clear();
+            try
+            {
+                var list = Character.CharacterList;
+                for (int i = 0; i < list.Count; i++)
+                {
+                    var other = list[i];
+                    if (other == null || other.Removed) continue;
+                    if (other.IsPlayer || other == Character.Controlled)
+                        _playerPos.Add(other.WorldPosition);
+                }
+            }
+            catch { }
+        }
+
         private static float NearestPlayerDist(Character c)
         {
+            RefreshPlayerPositions();
             float best = float.MaxValue;
             try
             {
-                foreach (var other in Character.CharacterList)
+                Vector2 p = c.WorldPosition;
+                for (int i = 0; i < _playerPos.Count; i++)
                 {
-                    if (other == null || other.Removed) continue;
-                    if (!(other.IsPlayer || other == Character.Controlled)) continue;
-                    float d = Vector2.Distance(other.WorldPosition, c.WorldPosition);
+                    float dx = _playerPos[i].X - p.X;
+                    float dy = _playerPos[i].Y - p.Y;
+                    float d = (float)Math.Sqrt(dx * dx + dy * dy);
                     if (d < best) best = d;
                 }
             }
@@ -566,9 +721,52 @@ namespace XsAILod
             return best;
         }
 
+        /// <summary>
+        /// 统计输出。独立成方法，在 Prefix 最开头调用。
+        /// 原来它写在「距离判定之后」——只要所有 AI 都在前面的关卡 return true，
+        /// 就永远执行不到，漏斗和滞回一次都打不出来。
+        /// </summary>
+        private static void MaybeLogStats()
+        {
+            try
+            {
+                float now = (float)_clock.Elapsed.TotalSeconds;
+                if (_nextStatsLog <= 0f) { _nextStatsLog = now + 30f; return; }
+                if (now < _nextStatsLog) return;
+                _nextStatsLog = now + 30f;
+
+                // 无条件打印漏斗（哪怕全 0，也能看出 patch 到底有没有在跑）
+                DiagAndLog(
+                    $"[XsAILod] 漏斗 | Prefix命中 {_prefixHits} → 进入 {_entered} → 非玩家 {_notPlayer} → " +
+                    $"活着 {_alive} → 有AI {_hasAI} → 非加压 {_pressureOk} → " +
+                    $"操作中[排除] {_operatingOk} → Idle {_idleOk} → " +
+                    $"静止 {_speedOk} → 远距 {_distOk}");
+
+                long totalCalls = _skipped + _passed;
+                if (totalCalls > 0)
+                {
+                    DiagAndLog(
+                        $"[XsAILod] 结果 | 跳过 {_skipped} | 通过 {_passed} | " +
+                        $"跳过率 {(_skipped * 100.0 / totalCalls):F1}% | " +
+                        $"受伤唤醒 {_damagedWake} | 计时表 {_next.Count} 个 | " +
+                        $"战斗={(_inCombat ? "是" : "否")} | 当前远场={(_inCombat ? _farRadius * CombatFarScale : _farRadius):F0}px");
+                    DiagAndLog(
+                        $"[XsAILod] 滞回 | 切换 {_lodFlips} 次（其中移动退出 {_moveExit}） | 降频中 {_isLod.Count} 个 | " +
+                        $"进入阈值={(_inCombat ? _farRadius * CombatFarScale : _farRadius):F0}px " +
+                        $"退出阈值={(_inCombat ? _farRadius * CombatFarScale : _farRadius) * LodExitRatio:F0}px");
+                }
+                else
+                {
+                    DiagAndLog("[XsAILod] 结果 | 还没有 AI 走到降频判定（看漏斗断在哪一步）");
+                }
+            }
+            catch { }
+        }
+
         // ---------- 节流 Prefix ----------
         private static bool Prefix(Character __instance)
         {
+            _prefixHits++;   // 无论后面走哪条路，先记账
             CheckConfigReload();
             if (!_enabled || __instance == null) return true;
 
@@ -576,9 +774,12 @@ namespace XsAILod
             {
                 if (_entered == 0)
                 {
-                    LuaCsLogger.Log("[XsAILod] Prefix 首次被调用 —— Harmony patch 已生效");
+                    DiagAndLog("[XsAILod] Prefix 首次被调用 —— Harmony patch 已生效");
                 }
                 _entered++;
+
+                // 统计输出放在最前面：不受后面任何 return true 影响
+                MaybeLogStats();
 
                 // 战斗状态判定（内部 0.5 秒节流）
                 UpdateCombatState((float)_clock.Elapsed.TotalSeconds);
@@ -593,6 +794,32 @@ namespace XsAILod
                 if (__instance.AIController == null) return true;   // 非 AI 控制
                 _hasAI++;
 
+                // ★ 处于超压环境（潜艇外深水）→ 一律不降频。
+                //   水压伤害的判定写在 Character.Update 里，跳过期间不扣血，
+                //   等轮到时一次性补上，表现成「时不时突然被水压」。
+                if (__instance.InPressure) return true;
+                _pressureOk++;
+
+                // ★ 正在操作某个物品/设施（炮台、装弹器、控制器、抓人、维修…）→ 一律不降频。
+                //   AI 站着操作炮台时速度≈0、AIState 可能仍是 Idle，会被误判成「可降频」，
+                //   跳过 Character.Update 后姿态/动画不刷新，表现就是「AI 在抽抽」。
+                try
+                {
+                    // HasSelectedAnyItem：选中了主/副手持物品（炮台、装弹器、控制器…）
+                    if (__instance.HasSelectedAnyItem)
+                    {
+                        _operatingOk++;
+                        return true;
+                    }
+                    // SelectedCharacter：正在抓人 / 施救 / 被拖拽
+                    if (__instance.SelectedCharacter != null)
+                    {
+                        _operatingOk++;
+                        return true;
+                    }
+                }
+                catch { }
+
                 // 非闲置状态（战斗/追击/逃跑）→ 全速（用字符串比较，避免枚举值名不确定）
                 try { if (!__instance.AIState.ToString().Contains("Idle")) return true; } catch { }
                 _idleOk++;
@@ -602,9 +829,85 @@ namespace XsAILod
                 if (Math.Abs(GetSpeed(__instance)) > _movingSpeed) return true;
                 _speedOk++;
 
-                // 玩家附近 → 全速
+                // 玩家附近 → 全速（带滞回，避免边界抖动）
                 float effectiveFar = _inCombat ? (_farRadius * CombatFarScale) : _farRadius;
-                if (NearestPlayerDist(__instance) <= effectiveFar) return true;
+                float farIn = effectiveFar;                        // 超过这个 → 进入降频
+                float farOut = effectiveFar * LodExitRatio;         // 低于这个 → 退出降频
+                float distNow = NearestPlayerDist(__instance);
+
+                // 视野硬保护：玩家看得见的范围内永不降频
+                if (distNow < LodViewGuardPx) return true;
+
+                bool wasLod;
+                _isLod.TryGetValue(__instance, out wasLod);
+
+                float lodNow = (float)_clock.Elapsed.TotalSeconds;
+                float lastSwitchAt;
+                _lodSwitchAt.TryGetValue(__instance, out lastSwitchAt);
+                bool inHold = (lodNow - lastSwitchAt) < LodMinHoldSec;   // 切换 CD 中
+
+                if (wasLod)
+                {
+                    // ① 位置检测：降频期间还在位移 → 它在动，立刻退出
+                    try
+                    {
+                        Vector2 lastP;
+                        if (_lodPos.TryGetValue(__instance, out lastP))
+                        {
+                            Vector2 curP = __instance.WorldPosition;
+                            float dx = curP.X - lastP.X;
+                            float dy = curP.Y - lastP.Y;
+                            if (dx * dx + dy * dy > LodMoveExitSq)
+                            {
+                                _isLod[__instance] = false;
+                                _lodSwitchAt[__instance] = lodNow;
+                                _lodPos.Remove(__instance);
+                                _lodFlips++;
+                                _moveExit++;
+                                return true;
+                            }
+                            _lodPos[__instance] = curP;
+                        }
+                        else
+                        {
+                            _lodPos[__instance] = __instance.WorldPosition;
+                        }
+                    }
+                    catch { }
+
+                    // ② 距离检测：明显靠近（< farOut）才恢复全速
+                    if (distNow <= farOut)
+                    {
+                        if (inHold)
+                        {
+                            // CD 中：保持降频，等冷却结束再切
+                        }
+                        else
+                        {
+                            _isLod[__instance] = false;
+                            _lodSwitchAt[__instance] = lodNow;
+                            _lodPos.Remove(__instance);
+                            _lodFlips++;
+                            return true;
+                        }
+                    }
+                    // 否则继续保持降频（继续往下走）
+                }
+                else
+                {
+                    if (distNow <= farIn)
+                    {
+                        return true;      // 全速
+                    }
+                    if (inHold)
+                    {
+                        return true;      // CD 中：保持全速
+                    }
+                    // 首次越界：标记为降频
+                    _isLod[__instance] = true;
+                    _lodSwitchAt[__instance] = lodNow;
+                    _lodFlips++;
+                }
                 _distOk++;
 
                 // 受伤检测：血量下降 → 立刻退出降频
@@ -624,41 +927,6 @@ namespace XsAILod
 
                 float now = (float)_clock.Elapsed.TotalSeconds;
 
-                // 统计：第一次调用只启动计时，之后每 30 秒打一次
-                if (_nextStatsLog <= 0f)
-                {
-                    _nextStatsLog = now + 30f;   // 首帧：只开始计时，不打印
-                }
-                else if (now >= _nextStatsLog)
-                {
-                    _nextStatsLog = now + 30f;
-
-                    // 无条件打印漏斗（哪怕全 0，也能看出 patch 到底有没有在跑）
-                    LuaCsLogger.Log(
-                        $"[XsAILod] 漏斗 | 进入 {_entered} → 非玩家 {_notPlayer} → " +
-                        $"活着 {_alive} → 有AI {_hasAI} → Idle {_idleOk} → " +
-                        $"静止 {_speedOk} → 远距 {_distOk}");
-
-                    long totalCalls = _skipped + _passed;
-                    if (totalCalls > 0)
-                    {
-                        LuaCsLogger.Log(
-                            $"[XsAILod] 结果 | 跳过 {_skipped} | 通过 {_passed} | " +
-                            $"跳过率 {(_skipped * 100.0 / totalCalls):F1}% | " +
-                            $"受伤唤醒 {_damagedWake} | 计时表 {_next.Count} 个 | " +
-                            $"战斗={(_inCombat ? "是" : "否")} | 当前远场={(_inCombat ? _farRadius * CombatFarScale : _farRadius):F0}px");
-                    }
-                    else
-                    {
-                        LuaCsLogger.Log(
-                            "[XsAILod] 结果 | 还没有 AI 走到降频判定（看漏斗断在哪一步）");
-                    }
-
-                    // 顺带报告配置文件路径，方便确认 C# 到底在读哪
-                    LuaCsLogger.Log(
-                        $"[XsAILod] 配置路径 | {ConfigPath} | 存在={File.Exists(ConfigPath)}");
-                }
-
                 float next;
                 if (_next.TryGetValue(__instance, out next) && now < next)
                 {
@@ -666,6 +934,7 @@ namespace XsAILod
                     return false;      // 跳过这次 Update
                 }
 
+                if (_next.Count > 3000) { _next.Clear(); _isLod.Clear(); _lodSwitchAt.Clear(); _lodPos.Clear(); }
                 _next[__instance] = now + _idleInterval;
                 _passed++;
 
