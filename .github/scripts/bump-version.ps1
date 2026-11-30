@@ -47,7 +47,7 @@ $txt = $txt -replace 'name="[^"]*"', ('name="XsCore 性能优化 ' + $NewVersion
 $txt = $txt -replace 'modversion="[^"]*"', ('modversion="' + $NewVersion + '"')
 $txt = $txt -replace "`r?`n", "`r`n"
 [System.IO.File]::WriteAllText($filelist, $txt, $utf8Bom)
-Write-Host "  name: XsCore 性能优化 $NewVersion"
+Write-Host "  modversion: $NewVersion（name 不变）"
 Write-Host "  modversion: $NewVersion"
 
 # 3) 可选：跑打包门禁
