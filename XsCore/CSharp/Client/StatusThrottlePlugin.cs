@@ -753,6 +753,20 @@ namespace XsStatusThrottle
         private static long _lastDrawGapTicks;     // 上一次 Update 结束到本帧 Update 开始（≈ Draw + 空闲）
         private static long _tItem, _tChar, _tApply, _tHull, _tAff;
         private static long _nItem, _nChar, _nApply, _nHull, _nAff;
+
+        // ---------- 按物种统计 Character.Update 耗时 ----------
+        // 只在「本帧已烧掉 30ms 以上」时采样（和物品清册同策略）。
+        // 目的：区分「某个怪物本体极重」和「某物种数量爆炸」。
+        private static readonly Dictionary<Identifier, long> _charTickBySpecies
+            = new Dictionary<Identifier, long>(64);
+        private static readonly Dictionary<Identifier, long> _charCountBySpecies
+            = new Dictionary<Identifier, long>(64);
+        private static readonly List<Identifier> _charSpeciesOrder
+            = new List<Identifier>(64);
+
+        // 嵌套深度：AICharacter.Update 内部会调 base.Update（Character.Update），
+        // 两个 patch 都会触发。只在最外层计时，避免同一角色被算两次。
+        [ThreadStatic] private static int _charDepth;
         private static long _tDraw;
         private static long _nDraw;
 
@@ -814,6 +828,24 @@ namespace XsStatusThrottle
                     Diag("诊断 | Character.Update 计时已挂");
                 }
                 else Diag("诊断 | Character.Update 未找到");
+
+                // ★ AI 角色执行的是 AICharacter.Update（覆写），基类的 patch 对虚调用不生效。
+                //   不补这一个，所有怪物/AI 的耗时都统计不到（Char 会一直显示 0）。
+                try
+                {
+                    var aiCu = AccessTools.Method(typeof(AICharacter), "Update", new[] { typeof(float), typeof(Camera) });
+                    if (aiCu != null)
+                    {
+                        _harmony.Patch(aiCu,
+                            prefix: new HarmonyMethod(
+                                AccessTools.Method(typeof(StatusThrottlePlugin), nameof(CharUpdateTimePrefix))),
+                            postfix: new HarmonyMethod(
+                                AccessTools.Method(typeof(StatusThrottlePlugin), nameof(CharUpdateTimePostfix))));
+                        Diag("诊断 | AICharacter.Update 计时已挂");
+                    }
+                    else Diag("诊断 | AICharacter.Update 未找到");
+                }
+                catch (Exception ex) { Diag("诊断 | AICharacter.Update 挂载异常: " + ex.Message); }
 
                 // ---------- Draw 计时（补上「覆盖 0%」的渲染缺口）----------
                 // GameMain.Draw 是 non-public virtual，实测 AccessTools.Method 拿不到（一直显示 Draw=0）。
@@ -1435,6 +1467,7 @@ namespace XsStatusThrottle
 
                         // B：输出上一帧采样到的「按物品类型」分布，然后清空
                         DumpItemTypeStats();
+            DumpCharSpeciesStats();
                         _lastFrameWasDrop = true;   // 供下一帧的 Item.Update 采样
                         return;
                     }
@@ -1456,6 +1489,60 @@ namespace XsStatusThrottle
         /// 输出「卡顿帧里哪个物品类型的 Update 最费时」。
         /// 只读采样表，不碰场景。
         /// </summary>
+        /// <summary>
+        /// 输出「卡顿帧里哪个物种的 Character.Update 最费时」。
+        /// 只读采样表，不碰场景。采样条件见 CharUpdateTimePostfix（本帧已超 30ms）。
+        /// </summary>
+        private static void DumpCharSpeciesStats()
+        {
+            try
+            {
+                if (_charSpeciesOrder.Count == 0)
+                {
+                    Diag2("  角色清册 | （本帧无可采样数据）");
+                    return;
+                }
+
+                double freq = (double)Stopwatch.Frequency;
+                long totalTick = 0;
+                foreach (var kv in _charTickBySpecies) totalTick += kv.Value;
+                if (totalTick <= 0) { Diag2("  角色清册 | 总耗时为 0"); return; }
+
+                // 按耗时排序（条目最多 200，简单排序够用）
+                var picked = new List<KeyValuePair<Identifier, long>>(_charTickBySpecies);
+                picked.Sort((a, b) => b.Value.CompareTo(a.Value));
+                int show = Math.Min(8, picked.Count);
+
+                var sb = new System.Text.StringBuilder(360);
+                sb.Append("  角色清册 | ");
+                for (int i = 0; i < show; i++)
+                {
+                    if (i > 0) sb.Append(", ");
+                    Identifier sp = picked[i].Key;
+                    string name;
+                    try { name = sp.ToString(); } catch { name = "?"; }
+                    if (string.IsNullOrEmpty(name)) name = "(默认)";
+                    if (name.Length > 18) name = name.Substring(0, 18);
+
+                    long c;
+                    _charCountBySpecies.TryGetValue(sp, out c);
+                    double ms = picked[i].Value * 1000.0 / freq;
+                    double perMs = c > 0 ? ms / c : 0;
+                    sb.Append(name)
+                      .Append('=').Append(ms.ToString("F1")).Append("ms(")
+                      .Append(c).Append("次/")
+                      .Append(perMs.ToString("F2")).Append("ms)")
+                      .Append(' ').Append((picked[i].Value * 100.0 / totalTick).ToString("F0")).Append('%');
+                }
+                Diag2(sb.ToString());
+
+                _charTickBySpecies.Clear();
+                _charCountBySpecies.Clear();
+                _charSpeciesOrder.Clear();
+            }
+            catch { }
+        }
+
         private static void DumpItemTypeStats()
         {
             try
@@ -1982,12 +2069,45 @@ namespace XsStatusThrottle
         private static void CharUpdateTimePrefix(out long __state)
         {
             __state = Stopwatch.GetTimestamp();
-            _nChar++;
+            if (_charDepth == 0) _nChar++;   // 只在最外层计数
+            _charDepth++;
         }
 
-        private static void CharUpdateTimePostfix(long __state)
+        private static void CharUpdateTimePostfix(Character __instance, long __state)
         {
-            _tChar += Stopwatch.GetTimestamp() - __state;
+            if (_charDepth > 0) _charDepth--;
+            // 嵌套调用（AICharacter.Update → base.Update）内层不计时，外层会算总时长
+            if (_charDepth > 0) return;
+
+            long d = Stopwatch.GetTimestamp() - __state;
+            _tChar += d;
+
+            // 只在本帧已超 30ms 时按物种采样，正常帧零额外开销
+            if (__instance == null) return;
+            long elapsedMs = (Stopwatch.GetTimestamp() - _frameStartTicks) * 1000L / Stopwatch.Frequency;
+            if (elapsedMs < 30L) return;
+
+            try
+            {
+                Identifier sp = default;
+                try { sp = __instance.SpeciesName; } catch { }
+
+                long t, c;
+                if (_charTickBySpecies.TryGetValue(sp, out t))
+                {
+                    _charTickBySpecies[sp] = t + d;
+                    _charCountBySpecies.TryGetValue(sp, out c);
+                    _charCountBySpecies[sp] = c + 1;
+                }
+                else
+                {
+                    if (_charSpeciesOrder.Count >= 200) return;
+                    _charTickBySpecies[sp] = d;
+                    _charCountBySpecies[sp] = 1;
+                    _charSpeciesOrder.Add(sp);
+                }
+            }
+            catch { }
         }
 
         private static void DrawTimePrefix(out long __state)
