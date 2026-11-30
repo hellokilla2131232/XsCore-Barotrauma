@@ -460,11 +460,11 @@ local function BuildPanel()
         -------------------------------------------------------------
         GUI.TextBlock(GUI.RectTransform(Vector2(1, 0.20), rt),
             "降频条件（全部满足才会跳过 Update）:\n" ..
-            "  1. 不是玩家角色\n" ..
-            "  2. 有 AIController\n" ..
-            "  3. AIState = Idle（空闲）\n" ..
-            "  4. 当前速度 <= 0.5\n" ..
-            "  5. 距离最近玩家 > 远场半径", nil, nil)
+            "  1. 不是玩家、活着、有 AIController、不在水压环境\n" ..
+            "  2. 没在操作任何设备（炮台、装弹器、抓人…）\n" ..
+            "  3. AIState = Idle 且 当前速度 <= 0.01\n" ..
+            "  4. 距最近玩家 > 900px 且 超过远场半径\n" ..
+            "  5. 切换有滞回死区（进入/退出不同阈值）+ 1.5 秒冷却", nil, nil)
 
         GUI.TextBlock(GUI.RectTransform(Vector2(1, 0.04), rt),
             "回车确认输入。修改立刻写入 AILod.cfg，C# 侧 5 秒内重读。", nil, nil)
