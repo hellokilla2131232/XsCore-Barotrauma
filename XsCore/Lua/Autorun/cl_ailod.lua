@@ -91,7 +91,7 @@ local _saveLogged = false
 -- ---------- 接入 C# 的 AILodPlugin（直改内存字段，不依赖文件） ----------
 -- 注意时序：Lua autorun 的执行早于 C# 插件类型注册，第一次绑定时类型往往还不存在。
 -- 原来只试一次就放弃 → 面板永远退化成「只读 cfg」，控制台一路红字。
--- 这里改成：失败就逐帧重试，最多 600 帧（约 10 秒），成功即解绑。
+-- 这里改成：失败就逐帧重试，最多 60 帧（约 1 秒），成功即解绑。
 local AILodCs = nil
 
 local function TryBindAILod()
@@ -117,7 +117,10 @@ do
         AILodCs = bound
         print("[AILod] C# 接入成功")
     else
-        print("[AILod] C# 尚未就绪（" .. tostring(err) .. "）→ 逐帧重试")
+        -- LuaCs 的 RegisterType 只对自家加载的程序集有效，对动态编译的插件程序集无效，
+        -- 所以这里多半拿不到静态类型。改成「配置同步模式」：面板写 cfg，C# 每 5 秒热重载。
+        -- 仍保留少量重试（兼容某些 LuaCs 版本），但不再刷「未接入」。
+        print("[AILod] 配置同步模式（面板改动经 AILod.cfg 生效，约 5 秒）")
         local tries = 0
         Hook.Add("think", "XsAILodBindCs", function()
             tries = tries + 1
@@ -128,8 +131,8 @@ do
                 Hook.Remove("think", "XsAILodBindCs")
                 return
             end
-            if tries >= 600 then
-                print("[AILod] 重试 600 次仍失败 → 只靠 AILod.cfg 文件（需手动编辑）")
+            if tries >= 60 then
+                print("[AILod] 配置同步模式已确认（C# 每 5 秒读 AILod.cfg）")
                 Hook.Remove("think", "XsAILodBindCs")
             end
         end)
@@ -586,7 +589,7 @@ do
             print("[AILod] 已把当前配置推给 C#")
         end
     else
-        print("[AILod] C# AILodPlugin 未接入（走配置文件 + 5 秒热重载）")
+        print("[AILod] 配置同步模式（C# 每 5 秒读 AILod.cfg，改动约 5 秒生效）")
     end
 end
 
