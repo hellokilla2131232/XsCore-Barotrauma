@@ -97,14 +97,14 @@ local AILodCs = nil
 local function TryBindAILod()
     -- 第一步：直接 CreateStatic（类型已注册时最快）
     local ok, v = pcall(function()
-        return LuaUserData.CreateStatic("XsCore.AILodPlugin")
+        return LuaUserData.CreateStatic("XsAILod.AILodPlugin")
     end)
     if ok and v ~= nil then return v end
 
     -- 第二步：先 RegisterType 再 CreateStatic
     local ok2, v2 = pcall(function()
-        LuaUserData.RegisterType("XsCore.AILodPlugin")
-        return LuaUserData.CreateStatic("XsCore.AILodPlugin")
+        LuaUserData.RegisterType("XsAILod.AILodPlugin")
+        return LuaUserData.CreateStatic("XsAILod.AILodPlugin")
     end)
     if ok2 and v2 ~= nil then return v2 end
 
