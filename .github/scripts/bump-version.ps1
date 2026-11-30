@@ -48,6 +48,15 @@ $txt = $txt -replace 'modversion="[^"]*"', ('modversion="' + $NewVersion + '"')
 $txt = $txt -replace "`r?`n", "`r`n"
 [System.IO.File]::WriteAllText($filelist, $txt, $utf8Bom)
 Write-Host "  modversion: $NewVersion（name 不变）"
+# 3) Lua 面板标题里的版本号（XsCore v1.3.0 · AI LOD 设置）
+$luaFile = Join-Path $repoRoot 'XsCore\Lua\Autorun\cl_ailod.lua'
+if (Test-Path $luaFile) {
+    $luaTxt = [System.IO.File]::ReadAllText($luaFile, [System.Text.Encoding]::UTF8)
+    $luaTxt = $luaTxt -replace 'local MOD_VERSION = "[^"]*"', ('local MOD_VERSION = "' + $NewVersion + '"')
+    $luaTxt = $luaTxt -replace "`r?`n", "`n"
+    [System.IO.File]::WriteAllText($luaFile, $luaTxt, [System.Text.UTF8Encoding]::new($false))
+    Write-Host "  Lua MOD_VERSION: $NewVersion"
+}
 Write-Host "  modversion: $NewVersion"
 
 # 3) 可选：跑打包门禁

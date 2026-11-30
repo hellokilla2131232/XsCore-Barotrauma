@@ -50,6 +50,9 @@ end
 local CFG_PATH = GetCfgPath()
 local CFG_FILE = CFG_PATH
 
+-- 模组版本（发版时由 .github/scripts/bump-version.ps1 自动同步，别手改）
+local MOD_VERSION = "1.3.0"
+
 local defaults = {
     farRadius      = 2000,
     idleInterval   = 0.25,
@@ -295,7 +298,8 @@ local function BuildPanel()
         local rt = content.RectTransform
 
         -- 标题
-        GUI.TextBlock(GUI.RectTransform(Vector2(1, 0.05), rt), "AI LOD 设置", nil, nil)
+        GUI.TextBlock(GUI.RectTransform(Vector2(1, 0.05), rt),
+            "XsCore v" .. MOD_VERSION .. "  ·  AI LOD 设置", nil, nil)
         GUI.TextBlock(GUI.RectTransform(Vector2(1, 0.05), rt),
             "远处站着不动的 AI 会被降频，减少 Update 调用。", nil, nil)
 
