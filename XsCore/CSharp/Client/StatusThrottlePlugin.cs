@@ -743,8 +743,8 @@ namespace XsStatusThrottle
         private static long _tEventMgr, _nEventMgr;   // EventManager.Update
         private static long _tSession, _nSession;     // GameSession.Update
         private static long _tLua, _nLua;         // LuaCs 的 Lua 事件调用累计
-        private static readonly Dictionary<string, long> _luaByEvent = new Dictionary<string, long>(48);
-        private static readonly Dictionary<string, long> _luaCountByEvent = new Dictionary<string, long>(48);
+        private static readonly Dictionary<string, long> _luaByEvent = new Dictionary<string, long>(96);
+        private static readonly Dictionary<string, long> _luaCountByEvent = new Dictionary<string, long>(96);
         private static long _tLight, _nLight;     // LightComponent.Update 累计
         private static long _tLightContained, _nLightContained;  // 其中「在容器里」的部分
         private static long _frameStartTicks;
@@ -789,9 +789,9 @@ namespace XsStatusThrottle
         // 用 __originalMethod 拿方法名，一套 Prefix/Postfix 挂多个方法。
         // 注意：有嵌套（Character.Update 包含 AIController.Update），所以各块会重叠，
         // 目的是看「谁最贵」，不是做严格的加法。
-        private static readonly Dictionary<string, long> _blkTick = new Dictionary<string, long>(48);
-        private static readonly Dictionary<string, long> _blkCount = new Dictionary<string, long>(48);
-        private static readonly List<string> _blkOrder = new List<string>(48);
+        private static readonly Dictionary<string, long> _blkTick = new Dictionary<string, long>(96);
+        private static readonly Dictionary<string, long> _blkCount = new Dictionary<string, long>(96);
+        private static readonly List<string> _blkOrder = new List<string>(96);
 
         // 嵌套深度：AICharacter.Update 内部会调 base.Update（Character.Update），
         // 两个 patch 都会触发。只在最外层计时，避免同一角色被算两次。
@@ -2298,12 +2298,29 @@ namespace XsStatusThrottle
             __state = Stopwatch.GetTimestamp();
         }
 
-        private static void BlkPostfix(System.Reflection.MethodBase __originalMethod, long __state)
+        private static void BlkPostfix(System.Reflection.MethodBase __originalMethod, long __state,
+                                      object __instance, bool __runOriginal)
         {
+            // __runOriginal=false 说明被别的 Prefix 拦了（如 ApplyStatusEffects 节流），
+            // 原方法没执行。这种情况下计入会严重拉低单次均值，所以直接丢弃。
+            if (!__runOriginal) return;
+
             long d = Stopwatch.GetTimestamp() - __state;
             try
             {
                 string key = __originalMethod.DeclaringType.Name + "." + __originalMethod.Name;
+
+                // 按物种拆分：只对 Character 层的区块做（AIController / CharacterHealth 等），
+                // 便于看出「克苏鲁自己的 Update 贵还是人类贵」。
+                Character ch = __instance as Character;
+                if (ch != null)
+                {
+                    string sp = null;
+                    try { sp = ch.SpeciesName.ToString(); } catch { }
+                    if (!string.IsNullOrEmpty(sp) && sp.Length <= 16)
+                        key = sp + "|" + key;
+                }
+
                 long t, c;
                 if (_blkTick.TryGetValue(key, out t))
                 {
@@ -2313,7 +2330,7 @@ namespace XsStatusThrottle
                 }
                 else
                 {
-                    if (_blkOrder.Count >= 48) return;
+                    if (_blkOrder.Count >= 96) return;
                     _blkTick[key] = d;
                     _blkCount[key] = 1;
                     _blkOrder.Add(key);
