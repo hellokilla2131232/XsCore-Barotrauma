@@ -757,6 +757,12 @@ namespace XsStatusThrottle
         // 关键：跳过的 deltaTime 必须累积，下次执行时补进去。
         // 否则纯 deltaTime 累加型效果（回血、中毒）会被少算。
         private static int _applyThrottle = 3;          // 0 或 1 = 关闭；3 = 每 3 帧一次
+
+        // ---------- Character.UpdateProjSpecific 帧节流 ----------
+        // 实测单次 0.32ms（占 Character.Update 单次的 35%），内容是纯表现层：
+        // UI 音效 / 角色音效 / 宠物心情 / 视线判定 / UpdateHUD。
+        // 这些每 2 帧刷一次，玩家看不出差别，但能省掉约一半。
+        private static int _projThrottle = 2;
         private static long _gameFrame;                 // 全局帧计数（GameMain.Update 递增）
         private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Character, ApplyThrottleState>
             _applyState = new System.Runtime.CompilerServices.ConditionalWeakTable<Character, ApplyThrottleState>();
@@ -942,6 +948,21 @@ namespace XsStatusThrottle
                     else Diag("诊断 | ApplyStatusEffects 未找到，节流未挂");
                 }
                 catch (Exception ex) { Diag("诊断 | ApplyStatusEffects 节流异常: " + ex.Message); }
+
+                // ---------- Character.UpdateProjSpecific 帧节流 ----------
+                try
+                {
+                    var ups = AccessTools.Method(typeof(Character), "UpdateProjSpecific",
+                        new[] { typeof(float), typeof(Camera) });
+                    if (ups != null)
+                    {
+                        _harmony.Patch(ups, prefix: new HarmonyMethod(
+                            AccessTools.Method(typeof(StatusThrottlePlugin), nameof(ProjSpecificThrottlePrefix))));
+                        Diag("诊断 | UpdateProjSpecific 节流已挂 | 每 " + _projThrottle + " 帧一次（0/1 = 关闭）");
+                    }
+                    else Diag("诊断 | UpdateProjSpecific 未找到");
+                }
+                catch (Exception ex) { Diag("诊断 | UpdateProjSpecific 节流异常: " + ex.Message); }
 
                 // ---------- Draw 计时（补上「覆盖 0%」的渲染缺口）----------
                 // GameMain.Draw 是 non-public virtual，实测 AccessTools.Method 拿不到（一直显示 Draw=0）。
@@ -2292,6 +2313,41 @@ namespace XsStatusThrottle
             catch { return true; }   // 出错一律放行
         }
 
+        // ---------- Character.UpdateProjSpecific 帧节流 ----------
+        private static bool ProjSpecificThrottlePrefix(Character __instance)
+        {
+            if (_projThrottle <= 1) return true;
+            if (__instance == null) return true;
+
+            try
+            {
+                // 玩家本人和受控角色永远实时（HUD / 音效必须跟手）
+                if (__instance.IsPlayer) return true;
+                if (__instance == Character.Controlled) return true;
+
+                // 死亡 / 加压 / 操作设备中不节流
+                if (__instance.IsDead) return true;
+                if (__instance.InPressure) return true;
+                if (__instance.HasSelectedAnyItem) return true;
+                if (__instance.SelectedCharacter != null) return true;
+
+                // 移动中的不节流（动画看起来会怪）
+                try
+                {
+                    var body = __instance.AnimController?.Collider;
+                    if (body != null)
+                    {
+                        float vx = body.LinearVelocity.X, vy = body.LinearVelocity.Y;
+                        if (Math.Abs(vx) > 0.15f || Math.Abs(vy) > 0.15f) return true;
+                    }
+                }
+                catch { }
+
+                return (_gameFrame % _projThrottle) == 0;
+            }
+            catch { return true; }
+        }
+
         // ---------- 区块计时 ----------
         private static void BlkPrefix(out long __state)
         {
@@ -2463,6 +2519,12 @@ namespace XsStatusThrottle
                         // 模式变了要清缓存，否则旧判定残留
                         if (_itemArraysReady)
                             for (int i = 0; i < ItemIdSlots; i++) _itemCriticalById[i] = -1;
+                    }
+                    else if (key.Equals("projInterval", StringComparison.OrdinalIgnoreCase))
+                    {
+                        // Character.UpdateProjSpecific 帧节流：0/1 = 关闭，N = 每 N 帧一次
+                        int pi;
+                        if (int.TryParse(val, out pi)) _projThrottle = Math.Max(0, Math.Min(8, pi));
                     }
                     else if (key.Equals("applyInterval", StringComparison.OrdinalIgnoreCase))
                     {
