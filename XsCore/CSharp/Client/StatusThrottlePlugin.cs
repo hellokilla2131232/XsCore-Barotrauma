@@ -764,6 +764,14 @@ namespace XsStatusThrottle
         private static readonly List<Identifier> _charSpeciesOrder
             = new List<Identifier>(64);
 
+        // ---------- Character.Update 内部区块计时 ----------
+        // 用 __originalMethod 拿方法名，一套 Prefix/Postfix 挂多个方法。
+        // 注意：有嵌套（Character.Update 包含 AIController.Update），所以各块会重叠，
+        // 目的是看「谁最贵」，不是做严格的加法。
+        private static readonly Dictionary<string, long> _blkTick = new Dictionary<string, long>(24);
+        private static readonly Dictionary<string, long> _blkCount = new Dictionary<string, long>(24);
+        private static readonly List<string> _blkOrder = new List<string>(24);
+
         // 嵌套深度：AICharacter.Update 内部会调 base.Update（Character.Update），
         // 两个 patch 都会触发。只在最外层计时，避免同一角色被算两次。
         [ThreadStatic] private static int _charDepth;
@@ -846,6 +854,41 @@ namespace XsStatusThrottle
                     else Diag("诊断 | AICharacter.Update 未找到");
                 }
                 catch (Exception ex) { Diag("诊断 | AICharacter.Update 挂载异常: " + ex.Message); }
+
+                // ---------- Character.Update 内部区块计时 ----------
+                // 目的：Character 的 30ms 到底分给谁。Character.Update 已有独立计时，
+                // 这里只补它内部的大块（AI 控制器 / 生命值 / 客户端专用逻辑）。
+                try
+                {
+                    var blkPre = new HarmonyMethod(
+                        AccessTools.Method(typeof(StatusThrottlePlugin), nameof(BlkPrefix)));
+                    var blkPost = new HarmonyMethod(
+                        AccessTools.Method(typeof(StatusThrottlePlugin), nameof(BlkPostfix)));
+
+                    var blkTargets = new[]
+                    {
+                        AccessTools.Method(typeof(Character), "UpdateProjSpecific",
+                            new[] { typeof(float), typeof(Camera) }),
+                        AccessTools.Method(typeof(CharacterHealth), "Update", new[] { typeof(float) }),
+                        AccessTools.Method(typeof(EnemyAIController), "Update", new[] { typeof(float) }),
+                        AccessTools.Method(typeof(HumanAIController), "Update", new[] { typeof(float) }),
+                    };
+
+                    int blkOk = 0;
+                    foreach (var bm in blkTargets)
+                    {
+                        if (bm == null) continue;
+                        try
+                        {
+                            _harmony.Patch(bm, prefix: blkPre, postfix: blkPost);
+                            blkOk++;
+                            Diag("诊断 | 区块计时已挂: " + bm.DeclaringType.Name + "." + bm.Name);
+                        }
+                        catch (Exception e3) { Diag("诊断 | 区块计时挂载失败: " + bm.Name + " → " + e3.Message); }
+                    }
+                    Diag("诊断 | 区块计时完成 | 成功 " + blkOk + " / " + blkTargets.Length);
+                }
+                catch (Exception ex) { Diag("诊断 | 区块计时异常: " + ex.Message); }
 
                 // ---------- Draw 计时（补上「覆盖 0%」的渲染缺口）----------
                 // GameMain.Draw 是 non-public virtual，实测 AccessTools.Method 拿不到（一直显示 Draw=0）。
@@ -1468,6 +1511,7 @@ namespace XsStatusThrottle
                         // B：输出上一帧采样到的「按物品类型」分布，然后清空
                         DumpItemTypeStats();
             DumpCharSpeciesStats();
+            DumpBlockStats();
                         _lastFrameWasDrop = true;   // 供下一帧的 Item.Update 采样
                         return;
                     }
@@ -2137,6 +2181,71 @@ namespace XsStatusThrottle
                     _charCountBySpecies[sp] = 1;
                     _charSpeciesOrder.Add(sp);
                 }
+            }
+            catch { }
+        }
+
+        // ---------- 区块计时 ----------
+        private static void BlkPrefix(out long __state)
+        {
+            __state = Stopwatch.GetTimestamp();
+        }
+
+        private static void BlkPostfix(System.Reflection.MethodBase __originalMethod, long __state)
+        {
+            long d = Stopwatch.GetTimestamp() - __state;
+            try
+            {
+                string key = __originalMethod.DeclaringType.Name + "." + __originalMethod.Name;
+                long t, c;
+                if (_blkTick.TryGetValue(key, out t))
+                {
+                    _blkTick[key] = t + d;
+                    _blkCount.TryGetValue(key, out c);
+                    _blkCount[key] = c + 1;
+                }
+                else
+                {
+                    if (_blkOrder.Count >= 24) return;
+                    _blkTick[key] = d;
+                    _blkCount[key] = 1;
+                    _blkOrder.Add(key);
+                }
+            }
+            catch { }
+        }
+
+        private static void DumpBlockStats()
+        {
+            try
+            {
+                if (_blkOrder.Count == 0) return;
+                double freq = (double)Stopwatch.Frequency;
+
+                var picked = new List<KeyValuePair<string, long>>(_blkTick.Count);
+                foreach (var kv in _blkTick) picked.Add(kv);
+                picked.Sort((a, b) => b.Value.CompareTo(a.Value));
+
+                int show = Math.Min(8, picked.Count);
+                var sb = new System.Text.StringBuilder(400);
+                sb.Append("  区块 | ");
+                for (int i = 0; i < show; i++)
+                {
+                    if (i > 0) sb.Append(", ");
+                    long c;
+                    _blkCount.TryGetValue(picked[i].Key, out c);
+                    double ms = picked[i].Value * 1000.0 / freq;
+                    double per = c > 0 ? ms / c : 0;
+                    string nm = picked[i].Key;
+                    if (nm.Length > 30) nm = nm.Substring(0, 30);
+                    sb.Append(nm).Append('=').Append(ms.ToString("F1")).Append("ms(")
+                      .Append(c).Append("次/").Append(per.ToString("F2")).Append("ms)");
+                }
+                Diag(sb.ToString());
+
+                _blkTick.Clear();
+                _blkCount.Clear();
+                _blkOrder.Clear();
             }
             catch { }
         }
