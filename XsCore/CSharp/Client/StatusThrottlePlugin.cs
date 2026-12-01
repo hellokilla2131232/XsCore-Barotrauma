@@ -2287,13 +2287,17 @@ namespace XsStatusThrottle
                 try { if (__instance.HealthPercentage < 0.5f) return true; } catch { }
 
                 // 移动中的角色保持实时
+                // 速度放行阈值：原先是 0.15，太低 —— 任何活着的怪物正常游动都超过它，
+                // 实测克苏鲁因为「移动中」被永久放行，applyInterval 对它的
+                // ApplyStatusEffects（3.25~5.34ms/次）完全没生效。
+                // 2.0 只放过真正的快速移动（被水冲、爆炸推飞）。
                 try
                 {
                     var body = __instance.AnimController?.Collider;
                     if (body != null)
                     {
                         float vx = body.LinearVelocity.X, vy = body.LinearVelocity.Y;
-                        if (Math.Abs(vx) > 0.15f || Math.Abs(vy) > 0.15f) return true;
+                        if (Math.Abs(vx) > 2.0f || Math.Abs(vy) > 2.0f) return true;
                     }
                 }
                 catch { }
@@ -2338,14 +2342,14 @@ namespace XsStatusThrottle
                 if (__instance.HasSelectedAnyItem) return true;
                 if (__instance.SelectedCharacter != null) return true;
 
-                // 移动中的不节流（动画看起来会怪）
+                // 移动中的不节流（动画看起来会怪）—— 阈值同样提到 2.0
                 try
                 {
                     var body = __instance.AnimController?.Collider;
                     if (body != null)
                     {
                         float vx = body.LinearVelocity.X, vy = body.LinearVelocity.Y;
-                        if (Math.Abs(vx) > 0.15f || Math.Abs(vy) > 0.15f) return true;
+                        if (Math.Abs(vx) > 2.0f || Math.Abs(vy) > 2.0f) return true;
                     }
                 }
                 catch { }
