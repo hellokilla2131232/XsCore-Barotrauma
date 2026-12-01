@@ -1499,14 +1499,14 @@ namespace XsStatusThrottle
             {
                 if (_charSpeciesOrder.Count == 0)
                 {
-                    Diag2("  角色清册 | （本帧无可采样数据）");
+                    Diag("  角色清册 | （本帧无可采样数据）");
                     return;
                 }
 
                 double freq = (double)Stopwatch.Frequency;
                 long totalTick = 0;
                 foreach (var kv in _charTickBySpecies) totalTick += kv.Value;
-                if (totalTick <= 0) { Diag2("  角色清册 | 总耗时为 0"); return; }
+                if (totalTick <= 0) { Diag("  角色清册 | 总耗时为 0"); return; }
 
                 // 按耗时排序（条目最多 200，简单排序够用）
                 var picked = new List<KeyValuePair<Identifier, long>>(_charTickBySpecies);
@@ -1534,7 +1534,7 @@ namespace XsStatusThrottle
                       .Append(perMs.ToString("F2")).Append("ms)")
                       .Append(' ').Append((picked[i].Value * 100.0 / totalTick).ToString("F0")).Append('%');
                 }
-                Diag2(sb.ToString());
+                Diag(sb.ToString());
 
                 _charTickBySpecies.Clear();
                 _charCountBySpecies.Clear();
@@ -2013,22 +2013,51 @@ namespace XsStatusThrottle
 
         private static int _affPatched;
 
+        // Affliction.Update 是 virtual，5 个子类（Psychosis/Bleeding/Husk/SpaceHerpes/
+        // BuffDurationIncrease）都 override 了；子类内部会调 base.Update。
+        // 只在最外层计时，避免同一实例算两次。
+        [ThreadStatic] private static int _affDepth;
+
         private static void PatchAffliction()
         {
             if (_harmony == null) return;
             try
             {
-                var upd = AccessTools.Method(typeof(Affliction), "Update");
-                if (upd != null)
-                {
-                    _harmony.Patch(upd,
-                        prefix: new HarmonyMethod(
-                            AccessTools.Method(typeof(StatusThrottlePlugin), nameof(AffUpdatePrefix))),
-                        postfix: new HarmonyMethod(
-                            AccessTools.Method(typeof(StatusThrottlePlugin), nameof(AffTimePostfix))));
-                    _affPatched++;
-                }
+                // ★ Affliction.Update 是 virtual，5 个子类都 override 了：
+                //   AfflictionPsychosis / AfflictionBleeding / AfflictionHusk /
+                //   AfflictionSpaceHerpes / BuffDurationIncrease
+                //   只挂基类的话，这些子类的 Update 一次都统计不到（Aff 会一直是 0）。
+                var affPrefix = new HarmonyMethod(
+                    AccessTools.Method(typeof(StatusThrottlePlugin), nameof(AffUpdatePrefix)));
+                var affPostfix = new HarmonyMethod(
+                    AccessTools.Method(typeof(StatusThrottlePlugin), nameof(AffTimePostfix)));
 
+                int affTried = 0;
+                foreach (var t in typeof(Affliction).Assembly.GetTypes())
+                {
+                    try
+                    {
+                        if (!typeof(Affliction).IsAssignableFrom(t)) continue;
+                        foreach (var m in t.GetMethods(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic))
+                        {
+                            if (m.Name != "Update") continue;
+                            if (m.DeclaringType != t) continue;       // 只要自己声明的
+                            if (m.GetParameters().Length != 3) continue;
+                            affTried++;
+                            try
+                            {
+                                _harmony.Patch(m, prefix: affPrefix, postfix: affPostfix);
+                                _affPatched++;
+                                Diag("探针 | patch 成功: " + t.Name + ".Update");
+                            }
+                            catch (Exception e2) { Diag("探针 | patch 失败: " + t.Name + ".Update → " + e2.Message); }
+                        }
+                    }
+                    catch { }
+                }
+                Diag("探针 | Affliction.Update 处理完 | 扫描 " + affTried + " 个 | patch 成功 " + _affPatched + " 个");
+
+                // ApplyStatusEffect（基类方法，只计数不计时）
                 var apply = AccessTools.Method(typeof(Affliction), "ApplyStatusEffect");
                 if (apply != null)
                 {
@@ -2036,11 +2065,9 @@ namespace XsStatusThrottle
                         prefix: new HarmonyMethod(
                             AccessTools.Method(typeof(StatusThrottlePlugin), nameof(AffApplyPrefix))),
                         postfix: new HarmonyMethod(
-                            AccessTools.Method(typeof(StatusThrottlePlugin), nameof(AffTimePostfix))));
-                    _affPatched++;
+                            AccessTools.Method(typeof(StatusThrottlePlugin), nameof(AffApplyPostfix))));
+                    Diag("探针 | Affliction.ApplyStatusEffect 已挂（只计数）");
                 }
-
-                Diag2("探针 | Affliction 已挂 " + _affPatched + " 个（Update / ApplyStatusEffect）");
             }
             catch (Exception e)
             {
@@ -2051,19 +2078,23 @@ namespace XsStatusThrottle
         private static void AffUpdatePrefix(out long __state)
         {
             __state = Stopwatch.GetTimestamp();
-            _affUpdateCalls++;
+            if (_affDepth == 0) { _affUpdateCalls++; _nAff++; }
+            _affDepth++;
         }
 
-        private static void AffApplyPrefix(out long __state)
+        // ApplyStatusEffect 只计数，不计时 —— 否则会污染 _tAff（归因行里的 Aff 应只反映 Update）
+        private static void AffApplyPrefix()
         {
-            __state = Stopwatch.GetTimestamp();
             _affApplyCalls++;
         }
 
+        private static void AffApplyPostfix() { }
+
         private static void AffTimePostfix(long __state)
         {
+            if (_affDepth > 0) _affDepth--;
+            if (_affDepth > 0) return;   // 子类 → base 的嵌套调用，内层不计时
             _tAff += Stopwatch.GetTimestamp() - __state;
-            _nAff++;
         }
 
         private static void CharUpdateTimePrefix(out long __state)
