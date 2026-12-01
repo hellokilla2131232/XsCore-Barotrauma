@@ -68,7 +68,7 @@ local defaults = {
     modAttrib      = 0,       -- 1=启用模组级耗时归因（排查用）
     diag           = 1,       -- 诊断等级 0=关 1=基础(默认) 2=全量(仅排查，日志量大幅增加)
     applyInterval  = 3,       -- Character.ApplyStatusEffects 帧节流：0/1=关 N=每N帧一次
-    projInterval  = 2,       -- Character.UpdateProjSpecific 帧节流：0/1=关 N=每N帧
+    projInterval  = 0,       -- Character.UpdateProjSpecific 帧节流：0/1=关 N=每N帧
     cacheItemComponent = 0,    -- 1=缓存 Item.GetComponent<T> 结果
     cacheActiveEffect  = 0,    -- 1=缓存 Affliction.GetActiveEffect 档位
     cacheHulls         = 0,    -- 1=缓存 Submarine.GetHulls

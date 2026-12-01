@@ -762,7 +762,7 @@ namespace XsStatusThrottle
         // 实测单次 0.32ms（占 Character.Update 单次的 35%），内容是纯表现层：
         // UI 音效 / 角色音效 / 宠物心情 / 视线判定 / UpdateHUD。
         // 这些每 2 帧刷一次，玩家看不出差别，但能省掉约一半。
-        private static int _projThrottle = 2;
+        private static int _projThrottle = 0;
         private static long _gameFrame;                 // 全局帧计数（GameMain.Update 递增）
         private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Character, ApplyThrottleState>
             _applyState = new System.Runtime.CompilerServices.ConditionalWeakTable<Character, ApplyThrottleState>();
