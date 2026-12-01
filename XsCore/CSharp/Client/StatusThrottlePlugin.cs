@@ -759,10 +759,13 @@ namespace XsStatusThrottle
         private static int _applyThrottle = 3;          // 0 或 1 = 关闭；3 = 每 3 帧一次
 
         // ---------- Character.UpdateProjSpecific 帧节流 ----------
-        // 实测单次 0.32ms（占 Character.Update 单次的 35%），内容是纯表现层：
-        // UI 音效 / 角色音效 / 宠物心情 / 视线判定 / UpdateHUD。
-        // 这些每 2 帧刷一次，玩家看不出差别，但能省掉约一半。
-        private static int _projThrottle = 0;
+        // 单份环境实测单次 0.52~0.69ms，占 Human 的 Character.Update（1.21ms）的 57%。
+        // 内容是纯表现层：UI 音效 / 角色音效 / 宠物心情 / 视线判定 / UpdateHUD。
+        //
+        // 注意：这里不做 deltaTime 累积。表现层不需要精确 dt，跳过就是单纯省掉。
+        // （之前有一版结论说「跳过帧后 dt 翻倍导致单次变贵」是错的 —— 那是双份 patch
+        //  下两个实例的 _gameFrame 不同步造成的统计混乱。）
+        private static int _projThrottle = 2;
         private static long _gameFrame;                 // 全局帧计数（GameMain.Update 递增）
         private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Character, ApplyThrottleState>
             _applyState = new System.Runtime.CompilerServices.ConditionalWeakTable<Character, ApplyThrottleState>();
