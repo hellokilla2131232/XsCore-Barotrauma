@@ -748,6 +748,27 @@ namespace XsStatusThrottle
         private static long _tLight, _nLight;     // LightComponent.Update 累计
         private static long _tLightContained, _nLightContained;  // 其中「在容器里」的部分
         private static long _frameStartTicks;
+
+        // ---------- Character.ApplyStatusEffects 帧节流 ----------
+        // 原版每帧对每个角色调 3 次，内部会 get_AllItemsMod + get_AllPropertyObjects
+        // 遍历背包所有物品的所有组件（387 IL）。
+        // 状态效果（护甲抗性、速度加成、免疫）不需要每帧重算，降到 1/N 帧体感无差。
+        //
+        // 关键：跳过的 deltaTime 必须累积，下次执行时补进去。
+        // 否则纯 deltaTime 累加型效果（回血、中毒）会被少算。
+        private static int _applyThrottle = 3;          // 0 或 1 = 关闭；3 = 每 3 帧一次
+        private static long _gameFrame;                 // 全局帧计数（GameMain.Update 递增）
+        private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Character, ApplyThrottleState>
+            _applyState = new System.Runtime.CompilerServices.ConditionalWeakTable<Character, ApplyThrottleState>();
+
+        private sealed class ApplyThrottleState
+        {
+            public float PendingDt;
+            public long LastRunFrame;
+        }
+
+        private static long _applyThrottleSkip;         // 诊断：跳过次数
+        private static long _applyThrottleRun;          // 诊断：执行次数
         private static long _updateEndTicks;      // 上一次 GameMain.Update 结束的时刻
         private static long _lastUpdateTotalTicks; // 上一次 GameMain.Update 的总耗时
         private static long _lastDrawGapTicks;     // 上一次 Update 结束到本帧 Update 开始（≈ Draw + 空闲）
@@ -906,6 +927,21 @@ namespace XsStatusThrottle
                     Diag("诊断 | 区块计时完成 | 成功 " + blkOk + " / " + blkTargets.Length);
                 }
                 catch (Exception ex) { Diag("诊断 | 区块计时异常: " + ex.Message); }
+
+                // ---------- Character.ApplyStatusEffects 帧节流 ----------
+                try
+                {
+                    var ase = AccessTools.Method(typeof(Character), "ApplyStatusEffects",
+                        new[] { typeof(ActionType), typeof(float), typeof(Limb), typeof(ISerializableEntity) });
+                    if (ase != null)
+                    {
+                        _harmony.Patch(ase, prefix: new HarmonyMethod(
+                            AccessTools.Method(typeof(StatusThrottlePlugin), nameof(ApplyStatusEffectsThrottlePrefix))));
+                        Diag("诊断 | ApplyStatusEffects 节流已挂 | 每 " + _applyThrottle + " 帧一次（0/1 = 关闭）");
+                    }
+                    else Diag("诊断 | ApplyStatusEffects 未找到，节流未挂");
+                }
+                catch (Exception ex) { Diag("诊断 | ApplyStatusEffects 节流异常: " + ex.Message); }
 
                 // ---------- Draw 计时（补上「覆盖 0%」的渲染缺口）----------
                 // GameMain.Draw 是 non-public virtual，实测 AccessTools.Method 拿不到（一直显示 Draw=0）。
@@ -1473,6 +1509,7 @@ namespace XsStatusThrottle
                 _lastDrawGapTicks = nowTicks - _updateEndTicks;
             }
             _frameStartTicks = nowTicks;
+            _gameFrame++;
             // 不清 _lastFrameWasDrop：它表示「上一帧被判为卡顿」，
             // 本帧的 Item.Update 采样要用这个信息，清零点在 Postfix 末尾。
             _tItem = _tChar = _tApply = _tHull = _tAff = 0;
@@ -2202,6 +2239,59 @@ namespace XsStatusThrottle
             catch { }
         }
 
+        // ---------- Character.ApplyStatusEffects 帧节流 ----------
+        // 返回 false = 跳过本次执行（Harmony 直接跳过原方法）
+        private static bool ApplyStatusEffectsThrottlePrefix(Character __instance, ref float deltaTime)
+        {
+            if (_applyThrottle <= 1) return true;
+            if (__instance == null) return true;
+            if (deltaTime <= 0f) return true;
+
+            try
+            {
+                // 紧急状态一律不节流：状态效果必须实时
+                if (__instance.IsDead) return true;
+                if (__instance.InPressure) return true;
+                if (__instance.IsPlayer) return true;
+                if (__instance == Character.Controlled) return true;
+                if (__instance.HasSelectedAnyItem) return true;
+                if (__instance.SelectedCharacter != null) return true;
+                try { if (__instance.HealthPercentage < 0.5f) return true; } catch { }
+
+                // 移动中的角色保持实时
+                try
+                {
+                    var body = __instance.AnimController?.Collider;
+                    if (body != null)
+                    {
+                        float vx = body.LinearVelocity.X, vy = body.LinearVelocity.Y;
+                        if (Math.Abs(vx) > 0.15f || Math.Abs(vy) > 0.15f) return true;
+                    }
+                }
+                catch { }
+
+                bool run = (_gameFrame % _applyThrottle) == 0;
+                var st = _applyState.GetOrCreateValue(__instance);
+
+                if (!run)
+                {
+                    st.PendingDt += deltaTime;   // 跳过的 dt 先存着
+                    _applyThrottleSkip++;
+                    return false;
+                }
+
+                if (st.PendingDt > 0f)
+                {
+                    deltaTime += st.PendingDt;   // 下次执行时补进去
+                    st.PendingDt = 0f;
+                }
+                st.LastRunFrame = _gameFrame;
+                _applyThrottleRun++;
+                return true;
+            }
+            catch { return true; }   // 出错一律放行
+        }
+
         // ---------- 区块计时 ----------
         private static void BlkPrefix(out long __state)
         {
@@ -2356,6 +2446,12 @@ namespace XsStatusThrottle
                         // 模式变了要清缓存，否则旧判定残留
                         if (_itemArraysReady)
                             for (int i = 0; i < ItemIdSlots; i++) _itemCriticalById[i] = -1;
+                    }
+                    else if (key.Equals("applyInterval", StringComparison.OrdinalIgnoreCase))
+                    {
+                        // Character.ApplyStatusEffects 帧节流：0/1 = 关闭，N = 每 N 帧一次
+                        int ai2;
+                        if (int.TryParse(val, out ai2)) _applyThrottle = Math.Max(0, Math.Min(16, ai2));
                     }
                     else if (key.Equals("statusEnabled", StringComparison.OrdinalIgnoreCase))
                     {
@@ -2849,11 +2945,16 @@ namespace XsStatusThrottle
         private static void DumpStats(float now)
         {
             Diag(string.Format(
-                "统计 | 模式={0}({1}) | calls={2} | blocked={3} | 短间隔被压={4} | 拦截率={5:F1}% | 活跃实例={6} | 不同签名={7} | 节流表={8} | 计时器豁免={9} | 行为豁免={10}({11} 种) | 载荷豁免={12}",
+                "统计 | 模式={0}({1}) | calls={2} | blocked={3} | 短间隔被压={4} | 拦截率={5:F1}% | 活跃实例={6} | 不同签名={7} | 节流表={8} | 计时器豁免={9} | 行为豁免={10}({11} 种) | 载荷豁免={12} | ASE节流={13}帧(执行{14}/跳过{15})",
                 ModeName(), _mode, _calls, _blocked, _shortPressed,
                 _calls > 0 ? (_blocked * 100.0 / _calls) : 0,
                 _allInstances.Count, _bySig.Count, _lastRun.Count, _timerExempt,
-                _behaviorExempt, _behaviorPrefabSeen.Count, _payloadExempt));
+                _behaviorExempt, _behaviorPrefabSeen.Count, _payloadExempt,
+                _applyThrottle, _applyThrottleRun, _applyThrottleSkip));
+
+            // 每轮统计后清零节流计数，看的是「这一个统计周期内的比例」
+            _applyThrottleRun = 0;
+            _applyThrottleSkip = 0;
 
             Diag2("探针 | AddNearbyTargets " + NearbySummary());
             Diag2("探针 | " + AffSummary());
