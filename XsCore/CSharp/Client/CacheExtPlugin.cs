@@ -35,6 +35,7 @@ namespace XsCore
         private static bool _cacheItemComponent = false;
         private static bool _cacheActiveEffect = false;
         private static bool _cacheHulls = false;
+        private static bool _cachePlayerDist = true;
 
         private static void LoadConfig()
         {
@@ -84,6 +85,14 @@ namespace XsCore
                     {
                         int v; if (int.TryParse(val, out v)) _cacheHulls = v != 0;
                     }
+                    else if (key.Equals("cachePlayerDist", StringComparison.OrdinalIgnoreCase))
+                    {
+                        int v; if (int.TryParse(val, out v)) _cachePlayerDist = v != 0;
+                    }
+                    else if (key.Equals("playerDistFrames", StringComparison.OrdinalIgnoreCase))
+                    {
+                        int v; if (int.TryParse(val, out v)) _playerDistFrames = Math.Max(1, Math.Min(60, v));
+                    }
                 }
             }
             catch (Exception ex)
@@ -98,6 +107,9 @@ namespace XsCore
         public static bool GetCacheItemComponent() { return _cacheItemComponent; }
         public static bool GetCacheActiveEffect() { return _cacheActiveEffect; }
         public static bool GetCacheHulls() { return _cacheHulls; }
+        public static void SetCachePlayerDist(bool v) { _cachePlayerDist = v; }
+        public static bool GetCachePlayerDist() { return _cachePlayerDist; }
+        public static void SetPlayerDistFrames(int v) { _playerDistFrames = Math.Max(1, Math.Min(60, v)); }
 
         // ---------------- 统计 ----------------
 
@@ -155,6 +167,27 @@ namespace XsCore
                         prefix: new HarmonyMethod(AccessTools.Method(typeof(CacheExtPlugin), nameof(GetHullsPrefix))),
                         postfix: new HarmonyMethod(AccessTools.Method(typeof(CacheExtPlugin), nameof(GetHullsPostfix))));
                     LuaCsLogger.Log("[XsCacheExt] Submarine.GetHulls 缓存已挂");
+                }
+
+                // ---- 4) Character.GetDistanceToClosestPlayer ----
+                // 原版是 O(n²)：每个角色每帧遍历全场算距离，且在 LuaCs 的 Update 节流之前。
+                var gd = AccessTools.Method(typeof(Character), "GetDistanceToClosestPlayer", Type.EmptyTypes);
+                if (gd != null)
+                {
+                    _harmony.Patch(gd,
+                        prefix: new HarmonyMethod(AccessTools.Method(typeof(CacheExtPlugin), nameof(GetDistancePrefix))),
+                        postfix: new HarmonyMethod(AccessTools.Method(typeof(CacheExtPlugin), nameof(GetDistancePostfix))));
+                    LuaCsLogger.Log("[XsCacheExt] Character.GetDistanceToClosestPlayer 缓存已挂 | 每 " + _playerDistFrames + " 帧重算");
+                }
+                else LuaCsLogger.Log("[XsCacheExt] GetDistanceToClosestPlayer 未找到");
+
+                // 帧计数：GameMain.Update 每帧递增（用于距离缓存的有效期判断）
+                var gmUpdate = AccessTools.Method(typeof(GameMain), "Update", new[] { typeof(Microsoft.Xna.Framework.GameTime) });
+                if (gmUpdate != null)
+                {
+                    _harmony.Patch(gmUpdate, postfix: new HarmonyMethod(
+                        AccessTools.Method(typeof(CacheExtPlugin), nameof(GameMainUpdatePostfix))));
+                    LuaCsLogger.Log("[XsCacheExt] 帧计数已挂");
                 }
             }
             catch (Exception ex)
@@ -327,6 +360,65 @@ namespace XsCore
             catch { }
         }
 
+        // ================= 4. Character.GetDistanceToClosestPlayer =================
+        // 原版实现会遍历 CharacterList 里的每个角色算距离 —— 复杂度 O(n²)。
+        // 33 个角色就是每帧 1089 次距离计算，且它在 LuaCs 的 Update 节流判断之前，
+        // 所以 CharacterUpdateInterval 设多大都省不掉这部分。
+        //
+        // 玩家位置在几十毫秒内几乎不动，所以按帧数缓存。
+        private sealed class PlayerDistSlot
+        {
+            public float Dist;
+            public long Frame;
+        }
+
+        private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Character, PlayerDistSlot>
+            _playerDistCache = new System.Runtime.CompilerServices.ConditionalWeakTable<Character, PlayerDistSlot>();
+        private static int _playerDistFrames = 8;    // 每 8 帧重算一次（约 130ms @60fps）
+        private static long _distHits, _distMisses;
+        private static long _distGameFrame;
+
+        private static bool GetDistancePrefix(Character __instance, ref float __result)
+        {
+            if (!_cachePlayerDist || __instance == null) return true;
+
+            try
+            {
+                var slot = _playerDistCache.GetValue(__instance, _ => new PlayerDistSlot { Frame = -99999 });
+
+                if (_distGameFrame - slot.Frame < _playerDistFrames)
+                {
+                    __result = slot.Dist;
+                    _distHits++;
+                    return false;
+                }
+
+                _distMisses++;
+                return true;   // 过期，走原方法，Postfix 更新缓存
+            }
+            catch
+            {
+                return true;
+            }
+        }
+
+        private static void GetDistancePostfix(Character __instance, float __result)
+        {
+            if (!_cachePlayerDist || __instance == null) return;
+            try
+            {
+                var slot = _playerDistCache.GetValue(__instance, _ => new PlayerDistSlot());
+                slot.Dist = __result;
+                slot.Frame = _distGameFrame;
+            }
+            catch { }
+        }
+
+        private static void GameMainUpdatePostfix()
+        {
+            _distGameFrame++;
+        }
+
         // ================= 统计输出 =================
         public static void Report()
         {
@@ -341,15 +433,17 @@ namespace XsCore
                 double hullRate = (_hullHits + _hullMisses) > 0
                     ? _hullHits * 100.0 / (_hullHits + _hullMisses) : 0;
 
+                double distTotal = _distHits + _distMisses;
+                double distRate = distTotal > 0 ? _distHits * 100.0 / distTotal : 0;
+
                 LuaCsLogger.Log(string.Format(
-                    "[XsCacheExt] 组件 {0}/{1} ({2:F1}%) | 档位 {3}/{4} ({5:F1}%) | 船体 {6}/{7} ({8:F1}%)",
-                    _compHits, _compHits + _compMisses, compRate,
-                    _effHits, _effHits + _effMisses, effRate,
-                    _hullHits, _hullHits + _hullMisses, hullRate));
+                    "[XsCacheExt] 组件 {0:F1}% | 档位 {1:F1}% | 船体 {2:F1}% | 距离 {3:F1}% (省 {4:F0} 次 O(n²) 遍历)",
+                    compRate, effRate, hullRate, distRate, (double)_distHits));
 
                 _compHits = _compMisses = 0;
                 _effHits = _effMisses = 0;
                 _hullHits = _hullMisses = 0;
+                _distHits = _distMisses = 0;
             }
             catch { }
         }

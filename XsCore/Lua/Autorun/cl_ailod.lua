@@ -71,6 +71,8 @@ local defaults = {
     cacheItemComponent = 0,    -- 1=缓存 Item.GetComponent<T> 结果
     cacheActiveEffect  = 0,    -- 1=缓存 Affliction.GetActiveEffect 档位
     cacheHulls         = 0,    -- 1=缓存 Submarine.GetHulls
+    cachePlayerDist    = 1,    -- 1=缓存 GetDistanceToClosestPlayer（原版 O(n^2) 遍历）
+    playerDistFrames   = 8,    -- 距离缓存多少帧重算一次
 }
 
 -- statusMode 合法值（顺序即显示顺序）
@@ -244,7 +246,7 @@ local function SaveCfg()
     local order = {
         "farRadius", "idleInterval", "enabled", "combatAuto", "statusMode",
         "targetInterval", "itemsCacheTtl", "behaviorExempt", "payloadExempt",
-        "itemSpread", "itemSpreadAccum", "modAttrib", "diag", "applyInterval", "cacheItemComponent", "cacheActiveEffect", "cacheHulls",
+        "itemSpread", "itemSpreadAccum", "modAttrib", "diag", "applyInterval", "cacheItemComponent", "cacheActiveEffect", "cacheHulls", "cachePlayerDist", "playerDistFrames",
     }
     for _, k in ipairs(order) do
         if cfg[k] ~= nil then
