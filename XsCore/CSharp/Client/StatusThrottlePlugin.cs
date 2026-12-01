@@ -824,6 +824,11 @@ namespace XsStatusThrottle
         private static long _dropCount;
         private static long _totalFrames;
         private static int _gc0Snap, _gc1Snap, _gc2Snap;
+
+        // GC 停顿累计（.NET 7+ API）。用来判断「进游戏后那 1~2 分钟卡顿」是不是 GC 造成的。
+        // 引擎的 GC增量 只给次数，次数多不等于停顿长 —— Gen0 单次几十微秒，Gen2 可能几百毫秒。
+        private static TimeSpan _gcPauseSnap = TimeSpan.Zero;
+        private static int _gcP0Snap, _gcP1Snap, _gcP2Snap;
         private static long _allocSnap;
         private static bool _perfPatched;
         private static bool _drawPatched;
@@ -1379,6 +1384,43 @@ namespace XsStatusThrottle
                 Diag(sb.ToString());
             }
             catch (Exception e) { Diag("引擎性能 | 读取失败: " + e.Message); }
+
+            DumpGcPause();
+        }
+
+        /// <summary>
+        /// 输出本周期内 GC 实际停顿了多少毫秒。
+        /// GC增量 只给次数，看不出停顿长短 —— 1 次 Gen2 可能比 3000 次 Gen0 还久。
+        /// </summary>
+        private static void DumpGcPause()
+        {
+            try
+            {
+                TimeSpan pause = GC.GetTotalPauseDuration();
+                long deltaMs = (pause - _gcPauseSnap).Ticks / TimeSpan.TicksPerMillisecond;
+                if (deltaMs < 0) deltaMs = 0;
+
+                int g0 = GC.CollectionCount(0);
+                int g1 = GC.CollectionCount(1);
+                int g2 = GC.CollectionCount(2);
+
+                long heapMb = GC.GetTotalMemory(false) / (1024 * 1024);
+
+                Diag(string.Format(
+                    "  GC停顿 | 本周期={0}ms 累计={1:F0}ms | 次数增量 {2}/{3}/{4} | 堆={5}MB",
+                    deltaMs, pause.TotalMilliseconds,
+                    g0 - _gcP0Snap, g1 - _gcP1Snap, g2 - _gcP2Snap,
+                    heapMb));
+
+                _gcPauseSnap = pause;
+                _gcP0Snap = g0;
+                _gcP1Snap = g1;
+                _gcP2Snap = g2;
+            }
+            catch (Exception e)
+            {
+                Diag("  GC停顿 | 读取失败: " + e.Message);
+            }
         }
 
         private static string EventSummary()
