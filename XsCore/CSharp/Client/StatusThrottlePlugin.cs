@@ -768,9 +768,9 @@ namespace XsStatusThrottle
         // 用 __originalMethod 拿方法名，一套 Prefix/Postfix 挂多个方法。
         // 注意：有嵌套（Character.Update 包含 AIController.Update），所以各块会重叠，
         // 目的是看「谁最贵」，不是做严格的加法。
-        private static readonly Dictionary<string, long> _blkTick = new Dictionary<string, long>(24);
-        private static readonly Dictionary<string, long> _blkCount = new Dictionary<string, long>(24);
-        private static readonly List<string> _blkOrder = new List<string>(24);
+        private static readonly Dictionary<string, long> _blkTick = new Dictionary<string, long>(32);
+        private static readonly Dictionary<string, long> _blkCount = new Dictionary<string, long>(32);
+        private static readonly List<string> _blkOrder = new List<string>(32);
 
         // 嵌套深度：AICharacter.Update 内部会调 base.Update（Character.Update），
         // 两个 patch 都会触发。只在最外层计时，避免同一角色被算两次。
@@ -872,6 +872,13 @@ namespace XsStatusThrottle
                         AccessTools.Method(typeof(CharacterHealth), "Update", new[] { typeof(float) }),
                         AccessTools.Method(typeof(EnemyAIController), "Update", new[] { typeof(float) }),
                         AccessTools.Method(typeof(HumanAIController), "Update", new[] { typeof(float) }),
+                        // CharacterHealth.Update 内部（那 85% 未知开销的候选）
+                        AccessTools.Method(typeof(CharacterHealth), "UpdateLimbAfflictionOverlays", Type.EmptyTypes),
+                        AccessTools.Method(typeof(CharacterHealth), "UpdateBleedingProjSpecific"),
+                        AccessTools.Method(typeof(CharacterHealth), "UpdateDamageReductions", new[] { typeof(float) }),
+                        AccessTools.Method(typeof(CharacterHealth), "UpdateOxygen", new[] { typeof(float) }),
+                        AccessTools.Method(typeof(CharacterHealth), "UpdateSkinTint", Type.EmptyTypes),
+                        AccessTools.Method(typeof(CharacterHealth), "CalculateMaxVitality", Type.EmptyTypes),
                     };
 
                     int blkOk = 0;
@@ -2206,7 +2213,7 @@ namespace XsStatusThrottle
                 }
                 else
                 {
-                    if (_blkOrder.Count >= 24) return;
+                    if (_blkOrder.Count >= 32) return;
                     _blkTick[key] = d;
                     _blkCount[key] = 1;
                     _blkOrder.Add(key);
