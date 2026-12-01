@@ -2956,6 +2956,9 @@ namespace XsStatusThrottle
             _applyThrottleRun = 0;
             _applyThrottleSkip = 0;
 
+            // 顺带输出调用缓存命中率（CacheExtPlugin 若未启用则内部自动跳过）
+            try { global::XsCore.CacheExtPlugin.Report(); } catch { }
+
             Diag2("探针 | AddNearbyTargets " + NearbySummary());
             Diag2("探针 | " + AffSummary());
             Diag2("探针 | " + ItemHullSummary());
