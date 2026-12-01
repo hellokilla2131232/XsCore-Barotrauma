@@ -916,6 +916,13 @@ namespace XsStatusThrottle
                         AccessTools.Method(typeof(Character), "UpdateAIChatMessages", new[] { typeof(float) }),
                         AccessTools.Method(typeof(Character), "UpdateDespawn",
                             new[] { typeof(float), typeof(bool) }),
+                        // Character.Update 里剩下的大块（找那 0.70ms 缺口）
+                        // DoInteractionUpdate 592 IL，内部有 CanInteractWith×4 / FindClosestItem /
+                        // UpdateInteractablesInRange / Any<Item> / Select —— 大部分只对本地玩家有用
+                        AccessTools.Method(typeof(Character), "DoInteractionUpdate",
+                            new[] { typeof(float), typeof(Vector2) }),
+                        // UpdateNetInput 350 IL
+                        AccessTools.Method(typeof(Character), "UpdateNetInput", Type.EmptyTypes),
                     };
 
                     int blkOk = 0;
