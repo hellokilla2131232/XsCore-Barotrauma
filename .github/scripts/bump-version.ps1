@@ -1,13 +1,13 @@
 ﻿<#
 .SYNOPSIS
-    升版本号：同时更新 VERSION 和 XsCore/filelist.xml 的 name（mod 显示名带版本）。
+    升版本号：更新 VERSION、XsCore/filelist.xml 的 modversion、Lua 里的 MOD_VERSION。
 
 .DESCRIPTION
-    游戏 UI 完全不读 filelist 的 modversion 字段（Cecil 查证：没有任何代码读取
-    ContentPackage.ModVersion），mod 列表里只显示 name。所以想让玩家在列表里
-    直接看到版本，只能把版本号写进 name。
-
-    这个脚本保证两处永远一致，避免只改一处导致名字和版本对不上。
+    ★ name 故意保持「XsCore 性能优化」不带版本号。曾经试过写进 name（因为游戏 UI
+    不读 modversion，列表里看不到版本），但副作用太大：
+      - 游戏发布工坊时按 name 建目录，LocalMods 目录名会随版本变化
+      - 存档记录的是 mod 名字，改名后旧存档会提示「缺少模组」
+    版本号改为在面板标题里显示（XsCore v1.4.0 · AI LOD 设置）。
 
 .EXAMPLE
     .\bump-version.ps1 1.3.1
@@ -43,11 +43,10 @@ Write-Host "  VERSION: $oldVersion -> $NewVersion"
 
 # 2) filelist.xml 的 name 与 modversion（BOM + CRLF）
 $txt = [System.IO.File]::ReadAllText($filelist, [System.Text.Encoding]::UTF8)
-$txt = $txt -replace 'name="[^"]*"', ('name="XsCore 性能优化 ' + $NewVersion + '"')
 $txt = $txt -replace 'modversion="[^"]*"', ('modversion="' + $NewVersion + '"')
 $txt = $txt -replace "`r?`n", "`r`n"
 [System.IO.File]::WriteAllText($filelist, $txt, $utf8Bom)
-Write-Host "  modversion: $NewVersion（name 不变）"
+Write-Host "  modversion: $NewVersion（name 保持不变）"
 # 3) Lua 面板标题里的版本号（XsCore v1.3.0 · AI LOD 设置）
 $luaFile = Join-Path $repoRoot 'XsCore\Lua\Autorun\cl_ailod.lua'
 if (Test-Path $luaFile) {
