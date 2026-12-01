@@ -1,5 +1,164 @@
 # XsCore 更新日志
 
+## 1.4.0
+
+这一版做的是**先把测量修对，再照着数据优化**。前面几版一直在调参数，但计时本身是错的 ——
+`Char` 和 `Aff` 两个关键指标长期显示 0，等于闭着眼调。
+
+修好测量后找到三个真正的大头，其中最大的一个跟怪物完全无关。
+
+### 性能
+
+**`GetDistanceToClosestPlayer` 的 O(n²) 遍历（最大单项收益）**
+
+原版每帧对每个角色都要遍历全场角色算「离最近玩家多远」：
+
+```csharp
+foreach (Character c in Character.CharacterList)
+{
+    if (!c.IsRemotePlayer) continue;
+    dist = Min(dist, DistanceSquared(c.WorldPosition, this.WorldPosition));
+    if (c.ViewTarget != null) dist = Min(dist, ...);
+}
+```
+
+33 个角色就是每帧 1089 次距离计算。而且它跑在 LuaCs 的 `Update` 节流判断**之前**，
+所以 `CharacterUpdateInterval` 设多大都省不掉。
+
+现在按角色缓存结果，默认每 8 帧（约 130ms）重算一次。`O(n²)` → `O(1)`。
+
+**实测：`U:Character` 从 22~35ms 降到 3.18~8.47ms。**
+
+**`Character.ApplyStatusEffects` 帧节流**
+
+这个函数每帧对每个角色调 3 次，内部会 `get_AllItemsMod` + `get_AllPropertyObjects`
+遍历背包所有物品的所有组件（387 IL）。
+
+新增 `applyInterval=3`，每 3 帧执行一次，跳过率实测 63.6~71.4%。
+**关键是跳过的 `deltaTime` 会累积，下次执行时一并补上**，所以回血、中毒、流血这类
+按 dt 累加的效果不会被少算。
+
+紧急情况一律放行：玩家本人 / 死亡 / 加压 / 手持物品 / 抓住别人 / 血量低于 50% / 快速移动。
+
+**实测：`CharacterHealth.Update` 单次从 0.51~0.84ms 降到 0.05~0.08ms。**
+
+**新增 `CacheExtPlugin`**
+
+一个可扩展的缓存框架，当前挂三个目标，每项独立开关，默认关闭：
+
+| 开关 | 缓存什么 | 失效策略 |
+|---|---|---|
+| `cacheItemComponent` | `Item.GetComponent<T>` | 组件表不变，长期缓存 |
+| `cacheActiveEffect` | `Affliction.GetActiveEffect` | strength 变化 < 0.5 时命中 |
+| `cacheHulls` | `Submarine.GetHulls` | TTL 0.5s |
+
+全部用 `ConditionalWeakTable`，物品或 affliction 被移除后自动回收，不会像 `Dictionary`
+那样永久持有引用。
+
+### 修复
+
+**放行阈值导致怪物永远不被节流（严重）**
+
+`ApplyStatusEffects` 节流的放行条件里有一行：
+
+```csharp
+if (Math.Abs(vx) > 0.15f || Math.Abs(vy) > 0.15f) return true;   // 移动中放行
+```
+
+`0.15` 太低 —— 任何活着的怪物正常游动都超过它。实测克苏鲁因此被永久放行，
+它的 `ApplyStatusEffects`（3.25~5.34ms/次）完全没享受到节流。
+
+阈值提到 `2.0`，只放过被水冲、爆炸推飞这类真正的快速移动。
+
+**计时漏掉所有 AI（严重）**
+
+`Character.Update` 的 patch 挂在基类上，而 AI 执行的是 `AICharacter.Update` 覆写方法。
+结果引擎报 `U:Character=25~32ms`，探针一直显示 `Char=0.0ms`。
+
+改成遍历所有 `Character` 子类逐个 patch，并加 `[ThreadStatic]` 嵌套深度控制
+（`AICharacter.Update` 内部会调 `base.Update`）。
+
+**`Affliction.Update` 同样漏掉 5 个子类**
+
+`AfflictionPsychosis` / `AfflictionBleeding` / `AfflictionHusk` / `AfflictionSpaceHerpes` /
+`BuffDurationIncrease` 都 override 了 `Update`，只 patch 基类等于一个都没统计到。
+
+### 诊断
+
+**角色清册**
+
+卡顿帧按物种列出 `Character.Update` 的耗时、次数、单次成本、占比：
+
+```
+角色清册 | Cthulhu=8492.3ms(533次/15.93ms) 73%, Human=3015.7ms(3844次/0.78ms) 26%, ...
+```
+
+一眼就能看出是「某个怪物本体贵」还是「数量爆炸」还是「玩家身上的 buff 贵」。
+
+**区块计时**
+
+10+ 个热点方法逐个计时，并且按 `物种|方法名` 拆分：
+
+```
+区块 | Cthulhu|Character.ApplyStatusEffects=12442.9ms(3832次/3.25ms),
+        Human|Character.UpdateProjSpecific=1808.7ms(4789次/0.38ms), ...
+```
+
+**之前有个统计坑**：Harmony 的 Postfix 在 Prefix 返回 `false` 时会照常执行，
+所以被节流跳过的调用也被计入，把单次均值稀释了。现在用 `__runOriginal` 过滤。
+
+**缓存命中率**：每 30 秒输出 `组件 x% | 档位 x% | 船体 x% | 距离 x%`。
+
+### 已关闭的功能
+
+**`projInterval`（`Character.UpdateProjSpecific` 帧节流）**
+
+实测节流到每 2 帧一次后，单次成本从 0.320ms **涨到** 0.410ms —— 跳过帧后
+`deltaTime` 翻倍，函数内部按 dt 比例的逻辑跟着变重，净收益接近零。
+
+默认改回 `0`（关闭），代码保留。
+
+**结论沉淀**：选节流目标要先看函数是「遍历型」还是「dt 计算型」。
+前者跳过就是省（`ApplyStatusEffects`），后者跳过反而更贵（`UpdateProjSpecific`）。
+
+### 横向对比
+
+鹰桑机器（Ryzen 7 5800H / RTX 3060），同一高负载场景：
+
+| 配置 | 帧率 |
+|---|---|
+| 原版 | 10 FPS |
+| PE（PerformanceEnhancement） | 90 FPS |
+| **XsCore** | **150 FPS** |
+
+PE 靠的是全局一刀切（`clientCharacterUpdateLimit=15`，超出完全不更新，位置会跳），
+我们是按距离分层 + 精准缓存，不牺牲正确性。
+
+### 已知问题
+
+**TSM 潜艇开炮导致崩溃**
+
+```
+Exception: Sequence contains no elements
+  at EnemyAIController.UpdateLimbAttack(...)
+```
+
+根因在 TSM 的 `Characters\war\Ship\Ragdolls\ShipDefaultRagdoll.xml` —— 两个 `<attack>`
+都设了 `Ranged="True"` + `RequiredAngleToShoot="10"`，但没写 `aimwithlimbs`，
+导致 `GetLimbsToAimWith(attack).First()` 在空集合上抛异常。
+
+**这是模组配置问题，修复权限在模组作者那边**，不改原版 AI 逻辑。
+
+**EuropaWar 的歌唱者（Singer）**
+
+`Monster\Singer\Singer.xml` 有三处问题：`delay="1"` 是无效属性（`StatusEffect` 没有
+这个字段）、L84 漏了 `stackable="false"` 导致 `hallucinating` 永远满值 100、
+L87 的循环音效挂在 `NearbyCharacters` 而不是 `This`。
+
+详细分析见 `docs/高负载怪物分析.md`。
+
+---
+
 ## 1.3.0（二测）
 
 这一版最重要的变化：**AILod 的 AI 降频此前从未真正生效过**，现在修好了。

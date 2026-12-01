@@ -102,15 +102,69 @@ C# 开关关掉的话，三个插件不会编译，剩下的只有 Lua 那部分
 穿戴装备   divingsuit diving suit armor armour helmet epsuit epsp scavbody
 ```
 
+## 完整配置项
+
+配置文件：`LocalMods\XsCore 性能优化\AILod.cfg`（首次启动自动生成）
+也可以用面板改（ESC → 设置 → 模组 → XsCore · AI LOD / XsCore · 高级）
+
+### AI 降频
+
+| 键 | 默认 | 说明 |
+|---|---|---|
+| `enabled` | `true` | AILod 总开关 |
+| `farRadius` | `2000` | 远场半径（像素），超出才降频 |
+| `idleInterval` | `0.25` | 降频后的更新间隔（秒） |
+| `combatAuto` | `true` | 战斗中自动把远场缩到 25% |
+| `targetInterval` | `3` | AI 目标重算间隔（帧），1 = 每帧 |
+
+### 状态效果节流
+
+| 键 | 默认 | 说明 |
+|---|---|---|
+| `statusMode` | `safe` | `safe` 只拦 Always；`medium` 额外排除反应堆/泵/照明/门 |
+| `behaviorExempt` | `1` | 可手持 / 武器 / 引信的效果不节流 |
+| `payloadExempt` | `1` | 带伤害 / 爆炸的效果不节流 |
+| **`applyInterval`** | **`3`** | **`Character.ApplyStatusEffects` 每 N 帧执行一次。0/1 = 关闭** |
+| `projInterval` | `0` | `Character.UpdateProjSpecific` 每 N 帧一次。**实测无效，保持 0** |
+
+`applyInterval` 会累积跳过的 `deltaTime`，下次执行时一并补上，所以回血、中毒这类按 dt 累加的效果不会被少算。
+
+紧急情况一律放行：玩家本人 / 死亡 / 加压 / 手持物品 / 抓住别人 / 血量低于 50% / 快速移动（> 2.0）。
+
+### 缓存
+
+| 键 | 默认 | 说明 |
+|---|---|---|
+| **`cachePlayerDist`** | **`1`** | **缓存 `GetDistanceToClosestPlayer`。原版是 O(n²) 遍历全场，这是最大单项收益** |
+| `playerDistFrames` | `8` | 距离缓存多少帧重算一次（约 130ms @60fps） |
+| `itemsCacheTtl` | `0.50` | `Submarine.GetItems` 缓存有效期（秒） |
+| `cacheItemComponent` | `0` | 缓存 `Item.GetComponent<T>`。组件表不变，可长期缓存 |
+| `cacheActiveEffect` | `0` | 缓存 `Affliction.GetActiveEffect`。strength 变化 < 0.5 时命中 |
+| `cacheHulls` | `0` | 缓存 `Submarine.GetHulls`，TTL 0.5 秒 |
+
+`cacheItemComponent` / `cacheActiveEffect` / `cacheHulls` 默认关闭。想单独对比效果就改 `1`，统计行会显示各自命中率。
+
+### 实验性 / 排查
+
+| 键 | 默认 | 说明 |
+|---|---|---|
+| `itemSpread` | `0` | 物品时间片分散：`0` 关闭，可选 `2` / `4` / `8` / `16` |
+| `itemSpreadAccum` | `0` | `1` = 累积 deltaTime（配合 `itemSpread`） |
+| `modAttrib` | `0` | `1` = 启用模组级耗时归因 |
+| `diag` | `1` | 诊断等级：`0` 关 / `1` 基础 / `2` 全量 |
+
+改完 cfg 后 C# 侧会在 5 秒内重读，不用重启游戏。面板改动同样经 cfg 生效。
+
 ## 包含什么
 
 ### XsCore（主包）
 
 | 模块 | 层 | 管什么 | 参数 |
 |---|---|---|---|
-| **StatusThrottlePlugin** | C# | 状态效果节流 | `Always` 且 `interval<=0` → 1.0s 一次 |
+| **StatusThrottlePlugin** | C# | 状态效果节流 + `ApplyStatusEffects` 帧节流 | `Always` 且 `interval<=0` → 1.0s 一次；`applyInterval=3` 时 `Character.ApplyStatusEffects` 每 3 帧一次（带 dt 补偿） |
 | **AILodPlugin** | C# | AI 距离分级 + 战斗自适应 | 远场可调（默认 2000px）、闲置降频至 0.25s、战斗中自动缩到 25% |
 | **GetItemsCachePlugin** | C# | `Submarine.GetItems` 缓存 | TTL 0.50s、按船实例、只缓存 `alsoFromConnectedSubs=true` |
+| **CacheExtPlugin** | C# | 调用热点缓存 | `GetDistanceToClosestPlayer`（O(n²)→O(1)，默认开）、`Item.GetComponent<T>`、`Affliction.GetActiveEffect`、`Submarine.GetHulls`（后三项默认关） |
 | **TargetThrottle**（合并进 AILod） | C# | AI 目标选择节流 | 每个怪物每 3 帧算一次 `UpdateTargets`，省 66% |
 | **xsperffix.lua** | Lua | 战斗状态感知 | 参战角色插进优先队列，检出 Performance Fix 自动进兼容模式 |
 | **cl_status.lua** | Lua | 一键体检 | 命令 `cl_status` |
