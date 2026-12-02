@@ -516,7 +516,7 @@ local function BuildAdvancedPanel()
         -------------------------------------------------------------
         -- 目标重算间隔
         -------------------------------------------------------------
-        T("目标重算间隔（帧）—— 敌人多久重新扫一次目标", 0.05)
+        T("目标重算间隔 — 敌人多久找一次目标", 0.05)
 
         local tiSlider, tiLabel
         local function TiText(v)
@@ -540,7 +540,7 @@ local function BuildAdvancedPanel()
         -------------------------------------------------------------
         -- 物品表缓存 TTL
         -------------------------------------------------------------
-        T("物品表缓存 TTL（秒）—— AI 记「附近有什么」的有效期", 0.05)
+        T("物品表缓存 — AI 记忆保留多久", 0.05)
 
         local ttlSlider, ttlLabel
         local function TtlText(v)
@@ -564,22 +564,22 @@ local function BuildAdvancedPanel()
         -------------------------------------------------------------
         -- 豁免开关
         -------------------------------------------------------------
-        MiniTick("可手持 / 武器 / 引信 的效果不节流", function (state)
+        MiniTick("手上的东西不受节流影响", function (state)
             cfg.behaviorExempt = state and 1 or 0
             SaveCfg()
         end, (cfg.behaviorExempt or 1) ~= 0)
 
-        MiniTick("带伤害 / 爆炸 的效果不节流", function (state)
+        MiniTick("会伤人的东西不受节流影响", function (state)
             cfg.payloadExempt = state and 1 or 0
             SaveCfg()
         end, (cfg.payloadExempt or 1) ~= 0)
 
-        MiniTick("模组耗时归因（排查用，平时关）", function (state)
+        MiniTick("记录各模组耗时（排查用，平时关）", function (state)
             cfg.modAttrib = state and 1 or 0
             SaveCfg()
         end, (cfg.modAttrib or 0) ~= 0)
 
-        MiniTick("详细诊断日志（报问题时开）", function (state)
+        MiniTick("写诊断日志（反馈问题时才开）", function (state)
             cfg.diag = state and 2 or 0
             SaveCfg()
         end, (cfg.diag or 0) >= 2)
@@ -587,7 +587,7 @@ local function BuildAdvancedPanel()
         -------------------------------------------------------------
         -- 状态效果帧节流
         -------------------------------------------------------------
-        T("状态效果帧节流（每 N 帧执行一次）", 0.04)
+        T("状态效果节流 — buff 多久算一次", 0.04)
 
         local aiSlider, aiLabel
         local function AiText(v)
@@ -607,7 +607,7 @@ local function BuildAdvancedPanel()
         -------------------------------------------------------------
         -- 表现层帧节流
         -------------------------------------------------------------
-        T("表现层帧节流（音效 / HUD / 宠物心情）", 0.04)
+        T("表现层节流 — 声音界面多久刷一次", 0.04)
 
         local piSlider, piLabel
         local function PiText(v)
@@ -627,7 +627,7 @@ local function BuildAdvancedPanel()
         -------------------------------------------------------------
         -- 距离缓存
         -------------------------------------------------------------
-        MiniTick("距离缓存（原版每个角色每帧遍历全场算距离）", function (state)
+        MiniTick("距离缓存 — 减少重复算距离，很省", function (state)
             cfg.cachePlayerDist = state and 1 or 0
             SaveCfg()
         end, (cfg.cachePlayerDist or 1) ~= 0)
@@ -649,12 +649,12 @@ local function BuildAdvancedPanel()
         -------------------------------------------------------------
         -- 实验性缓存（默认关）
         -------------------------------------------------------------
-        MiniTick("缓存组件查找 GetComponent<T>（实验）", function (state)
+        MiniTick("缓存组件查找 — 记住物品的零件（实验）", function (state)
             cfg.cacheItemComponent = state and 1 or 0
             SaveCfg()
         end, (cfg.cacheItemComponent or 0) ~= 0)
 
-        MiniTick("缓存效果档位 GetActiveEffect（实验）", function (state)
+        MiniTick("缓存效果档位 — 记住当前档位（实验）", function (state)
             cfg.cacheActiveEffect = state and 1 or 0
             SaveCfg()
         end, (cfg.cacheActiveEffect or 0) ~= 0)
