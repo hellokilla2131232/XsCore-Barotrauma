@@ -251,18 +251,34 @@ function Test-RuntimeArtifact([System.IO.FileInfo]$f) {
     return $false
 }
 
+# 包内目录名必须用 filelist.xml 的 name，不能用 repo 目录名。
+# 两者不一致时，游戏会按 name 另建一个目录 —— 结果是 LocalMods 下出现两个同名 mod，
+# Harmony 对同一方法挂两次 patch，计时翻倍、节流互相干扰，而且发布时可能上传错的那份。
+function Get-PackageName([string]$modName) {
+    $fl = Join-Path (Join-Path $repoRoot $modName) 'filelist.xml'
+    if (Test-Path -LiteralPath $fl) {
+        $c = [System.IO.File]::ReadAllText($fl, [System.Text.Encoding]::UTF8)
+        if ($c -match 'name\s*=\s*"([^"]+)"') { return $matches[1] }
+    }
+    return $modName
+}
+
 function Get-ModEntries([string]$modName) {
     $modPath = Join-Path $repoRoot $modName
+    $pkgName = Get-PackageName $modName
     $list = [System.Collections.Generic.List[hashtable]]::new()
     foreach ($f in Get-ChildItem -LiteralPath $modPath -Recurse -File) {
         if (Test-RuntimeArtifact $f) { continue }
         $rel = $f.FullName.Substring($modPath.Length + 1).Replace('\', '/')
-        $list.Add(@{ Source = $f.FullName; EntryName = "LocalMods/$modName/$rel" })
+        $list.Add(@{ Source = $f.FullName; EntryName = "LocalMods/$pkgName/$rel" })
     }
     foreach ($d in $docPairs) {
         if (Test-Path -LiteralPath $d.Source) {
-            $list.Add(@{ Source = $d.Source; EntryName = "LocalMods/$modName/$($d.Name)" })
+            $list.Add(@{ Source = $d.Source; EntryName = "LocalMods/$pkgName/$($d.Name)" })
         }
+    }
+    if ($pkgName -ne $modName) {
+        Write-Host ("  · 包内目录名取 filelist 的 name：{0}（repo 目录是 {1}）" -f $pkgName, $modName)
     }
     return $list
 }
@@ -276,8 +292,9 @@ $assets = [System.Collections.Generic.List[string]]::new()
 # 单包 zip
 foreach ($modName in $modNames) {
     $zipName = "$modName-$VersionTag.zip"
+    $pkgName = Get-PackageName $modName
     New-PluginZipArchive -ZipPath (Join-Path $OutputDir $zipName) `
-        -Entries (Get-ModEntries $modName) -RequiredPrefix "LocalMods/$modName/"
+        -Entries (Get-ModEntries $modName) -RequiredPrefix "LocalMods/$pkgName/"
     $assets.Add($zipName)
 }
 
