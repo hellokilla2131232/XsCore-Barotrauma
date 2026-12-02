@@ -516,11 +516,11 @@ local function BuildAdvancedPanel()
         -------------------------------------------------------------
         -- 目标重算间隔
         -------------------------------------------------------------
-        T("目标重算间隔 — 敌人多久找一次目标", 0.05)
+        T("目标重算间隔（帧）—— 敌人多久重新找一次目标", 0.04)
 
         local tiSlider, tiLabel
         local function TiText(v)
-            return string.format("当前 %d 帧    │    1 = 每帧（不省）   3 = 省 66%%   6 = 省 83%%", v)
+            return string.format("当前 %d 帧  │  范围 1~12  │  建议 3~6  │  越大越省，AI 找目标会变慢", v)
         end
         -- fromSlider=true 时不回写 BarScrollValue，否则拖动会被强行拉回 → 感觉拖不动
         local function ApplyTi(v, fromSlider)
@@ -540,11 +540,11 @@ local function BuildAdvancedPanel()
         -------------------------------------------------------------
         -- 物品表缓存 TTL
         -------------------------------------------------------------
-        T("物品表缓存 — AI 记忆保留多久", 0.05)
+        T("物品表缓存（秒）—— AI 记「附近有什么」能用多久", 0.04)
 
         local ttlSlider, ttlLabel
         local function TtlText(v)
-            return string.format("当前 %.2f 秒    │    建议 0.20 ~ 1.00（记忆不需要快，行为才需要）", v)
+            return string.format("当前 %.2f 秒  │  范围 0.10~3.00  │  建议 0.20~1.00  │  记忆不需要快", v)
         end
         local function ApplyTtl(v, fromSlider)
             v = Clamp(tonumber(v) or 0.5, TTL_MIN, TTL_MAX)
@@ -587,12 +587,12 @@ local function BuildAdvancedPanel()
         -------------------------------------------------------------
         -- 状态效果帧节流
         -------------------------------------------------------------
-        T("状态效果节流 — buff 多久算一次", 0.04)
+        T("状态效果节流（帧）—— 角色身上的 buff 多久结算一次", 0.04)
 
         local aiSlider, aiLabel
         local function AiText(v)
-            if v <= 1 then return "当前 1 帧（关闭，每帧都执行）" end
-            return string.format("当前 %d 帧    │    省 %.0f%%    │    1 = 关闭", v, (1 - 1 / v) * 100)
+            if v <= 1 then return "当前 1 帧  │  已关闭（每帧都执行）" end
+            return string.format("当前 %d 帧（省 %.0f%%）  │  范围 1~8  │  建议 2~4  │  跳过的帧会补算，数值不会少", v, (1 - 1 / v) * 100)
         end
         local function ApplyAi(v, fromSlider)
             v = Clamp(math.floor((tonumber(v) or 3) + 0.5), 1, 8)
@@ -607,12 +607,12 @@ local function BuildAdvancedPanel()
         -------------------------------------------------------------
         -- 表现层帧节流
         -------------------------------------------------------------
-        T("表现层节流 — 声音界面多久刷一次", 0.04)
+        T("表现层节流（帧）—— 声音和界面多久刷新一次", 0.04)
 
         local piSlider, piLabel
         local function PiText(v)
-            if v <= 1 then return "当前 1 帧（关闭）" end
-            return string.format("当前 %d 帧    │    省 %.0f%%    │    0 或 1 = 关闭", v, (1 - 1 / v) * 100)
+            if v <= 1 then return "当前 1 帧  │  已关闭" end
+            return string.format("当前 %d 帧（省 %.0f%%）  │  范围 0~8  │  建议 0 或 2  │  只影响观感和音效", v, (1 - 1 / v) * 100)
         end
         local function ApplyPi(v, fromSlider)
             v = Clamp(math.floor((tonumber(v) or 2) + 0.5), 0, 8)
@@ -627,14 +627,14 @@ local function BuildAdvancedPanel()
         -------------------------------------------------------------
         -- 距离缓存
         -------------------------------------------------------------
-        MiniTick("距离缓存 — 减少重复算距离，很省", function (state)
+        MiniTick("距离缓存 —— 少算「谁离玩家多远」（省得最多的一项）", function (state)
             cfg.cachePlayerDist = state and 1 or 0
             SaveCfg()
         end, (cfg.cachePlayerDist or 1) ~= 0)
 
         local pdSlider, pdLabel
         local function PdText(v)
-            return string.format("当前每 %d 帧重算    │    越小越准，越大越省", v)
+            return string.format("当前每 %d 帧重算  │  范围 1~60  │  建议 4~12  │  8 帧约 130ms，察觉不到", v)
         end
         local function ApplyPd(v, fromSlider)
             v = Clamp(math.floor((tonumber(v) or 8) + 0.5), 1, 60)
@@ -649,15 +649,17 @@ local function BuildAdvancedPanel()
         -------------------------------------------------------------
         -- 实验性缓存（默认关）
         -------------------------------------------------------------
-        MiniTick("缓存组件查找 — 记住物品的零件（实验）", function (state)
+        MiniTick("缓存组件查找（实验）—— 记住物品有哪些零件", function (state)
             cfg.cacheItemComponent = state and 1 or 0
             SaveCfg()
         end, (cfg.cacheItemComponent or 0) ~= 0)
+        T("      省查找时间；模组改动物品结构后可能短暂显示异常", 0.03)
 
-        MiniTick("缓存效果档位 — 记住当前档位（实验）", function (state)
+        MiniTick("缓存效果档位（实验）—— 记住 buff 当前在哪一档", function (state)
             cfg.cacheActiveEffect = state and 1 or 0
             SaveCfg()
         end, (cfg.cacheActiveEffect or 0) ~= 0)
+        T("      省判断时间；buff 强度剧变时效果可能延迟一两帧", 0.03)
     end)
 end
 
