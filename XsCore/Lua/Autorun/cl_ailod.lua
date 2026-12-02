@@ -66,7 +66,7 @@ local defaults = {
     itemSpread     = 0,       -- 物品时间片分散：0=关 2/4/8/16
     itemSpreadAccum = 0,      -- 1=累积 deltaTime 0=不累积
     modAttrib      = 0,       -- 1=启用模组级耗时归因（排查用）
-    diag           = 1,       -- 诊断等级 0=关 1=基础(默认) 2=全量(仅排查，日志量大幅增加)
+    diag           = 0,       -- 诊断等级 0=关(默认，不写任何日志文件) 1=基础 2=全量
     applyInterval  = 3,       -- Character.ApplyStatusEffects 帧节流：0/1=关 N=每N帧一次
     projInterval  = 0,       -- Character.UpdateProjSpecific 帧节流：0/1=关 N=每N帧
     cacheItemComponent = 0,    -- 1=缓存 Item.GetComponent<T> 结果
@@ -573,7 +573,7 @@ local function BuildAdvancedPanel()
         end, (cfg.modAttrib or 0) ~= 0)
 
         MiniTick("详细诊断日志（报问题时开）", function (state)
-            cfg.diag = state and 2 or 1
+            cfg.diag = state and 2 or 0
             SaveCfg()
         end, (cfg.diag or 1) >= 2)
     end)

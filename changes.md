@@ -109,6 +109,10 @@ if (Math.Abs(vx) > 0.15f || Math.Abs(vy) > 0.15f) return true;   // 移动中放
 
 **缓存命中率**：每 30 秒输出 `组件 x% | 档位 x% | 船体 x% | 距离 x%`。
 
+**这些诊断默认全部关闭，模组运行时不生成任何日志文件。**
+`diag=0`（默认）时只在游戏控制台留一行「已加载」，不写磁盘。
+需要排查才在面板里勾「详细诊断日志」（切到 `diag=2`）或改 cfg。
+
 ### 已关闭的功能
 
 **`projInterval`（`Character.UpdateProjSpecific` 帧节流）**

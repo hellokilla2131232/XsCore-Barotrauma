@@ -400,7 +400,7 @@ namespace XsStatusThrottle
         // 1 = 基础（卡顿帧 + 归因 + 事件 + 30 秒摘要）—— 二测默认，测试者报问题时有用
         // 2 = 全量（含所有调查探针：帧分解/类型TOP/EventMgr/Lua/Light/物品清册…）
         // 用 2 会明显增加日志量与磁盘 IO，只在排查时开。
-        private static int _diagLevel = 1;
+        private static int _diagLevel = 0;
 
         // 日志超过这个大小就截断重来，防止长会话写爆磁盘
         private const long DiagMaxBytes = 2L * 1024 * 1024;   // 2 MB

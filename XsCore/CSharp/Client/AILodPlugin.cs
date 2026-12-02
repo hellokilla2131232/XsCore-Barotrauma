@@ -207,7 +207,7 @@ namespace XsAILod
 
         // ---------- 诊断日志（控制台不好搜，直接写文件）----------
         // 诊断等级与 StatusThrottle 保持一致：0=关 1=基础(默认) 2=全量
-        private static int _diagLevel = 1;
+        private static int _diagLevel = 0;
         private const long DiagMaxBytes = 1L * 1024 * 1024;   // 1 MB
         private static long _diagBytes = -1;
 
