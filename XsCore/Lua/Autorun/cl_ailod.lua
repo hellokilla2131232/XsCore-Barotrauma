@@ -68,7 +68,7 @@ local defaults = {
     modAttrib      = 0,       -- 1=启用模组级耗时归因（排查用）
     diag           = 0,       -- 诊断等级 0=关(默认，不写任何日志文件) 1=基础 2=全量
     applyInterval  = 3,       -- Character.ApplyStatusEffects 帧节流：0/1=关 N=每N帧一次
-    projInterval  = 0,       -- Character.UpdateProjSpecific 帧节流：0/1=关 N=每N帧
+    projInterval  = 2,       -- Character.UpdateProjSpecific 帧节流：0/1=关 N=每N帧
     cacheItemComponent = 0,    -- 1=缓存 Item.GetComponent<T> 结果
     cacheActiveEffect  = 0,    -- 1=缓存 Affliction.GetActiveEffect 档位
     cacheHulls         = 0,    -- 1=缓存 Submarine.GetHulls
@@ -498,8 +498,9 @@ local function BuildAdvancedPanel()
         local content = list.Content
         local rt = content.RectTransform
 
+        -- 返回控件引用，方便回调里原地更新文本（否则拖滑块后数字不变）
         local function T(t, h)
-            GUI.TextBlock(GUI.RectTransform(Vector2(1, h or 0.04), rt), t, nil, nil)
+            return GUI.TextBlock(GUI.RectTransform(Vector2(1, h or 0.04), rt), t, nil, nil)
         end
 
         -- 矮版勾选框：0.10 高（easySettings 默认 0.20 太占地方）
@@ -517,12 +518,16 @@ local function BuildAdvancedPanel()
         -------------------------------------------------------------
         T("目标重算间隔（帧）—— 敌人多久重新扫一次目标", 0.05)
 
-        local tiSlider
+        local tiSlider, tiLabel
+        local function TiText(v)
+            return string.format("当前 %d 帧    │    1 = 每帧（不省）   3 = 省 66%%   6 = 省 83%%", v)
+        end
         -- fromSlider=true 时不回写 BarScrollValue，否则拖动会被强行拉回 → 感觉拖不动
         local function ApplyTi(v, fromSlider)
             v = Clamp(math.floor((tonumber(v) or 3) + 0.5), TI_MIN, TI_MAX)
             cfg.targetInterval = v
             if not fromSlider and tiSlider then tiSlider.BarScrollValue = v end
+            if tiLabel then pcall(function() tiLabel.Text = TiText(v) end) end
             SaveCfg()
         end
 
@@ -530,20 +535,23 @@ local function BuildAdvancedPanel()
             ApplyTi(v, true)
         end, cfg.targetInterval or 3)
 
-        T(string.format("当前 %d 帧    │    1 = 每帧（不省）   3 = 省 66%%   6 = 省 83%%",
-            cfg.targetInterval or 3), 0.04)
+        tiLabel = T(TiText(cfg.targetInterval or 3), 0.04)
 
         -------------------------------------------------------------
         -- 物品表缓存 TTL
         -------------------------------------------------------------
         T("物品表缓存 TTL（秒）—— AI 记「附近有什么」的有效期", 0.05)
 
-        local ttlSlider
+        local ttlSlider, ttlLabel
+        local function TtlText(v)
+            return string.format("当前 %.2f 秒    │    建议 0.20 ~ 1.00（记忆不需要快，行为才需要）", v)
+        end
         local function ApplyTtl(v, fromSlider)
             v = Clamp(tonumber(v) or 0.5, TTL_MIN, TTL_MAX)
             v = math.floor(v * 100 + 0.5) / 100
             cfg.itemsCacheTtl = v
             if not fromSlider and ttlSlider then ttlSlider.BarScrollValue = v end
+            if ttlLabel then pcall(function() ttlLabel.Text = TtlText(v) end) end
             SaveCfg()
         end
 
@@ -551,8 +559,7 @@ local function BuildAdvancedPanel()
             ApplyTtl(v, true)
         end, cfg.itemsCacheTtl or 0.5)
 
-        T(string.format("当前 %.2f 秒    │    建议 0.20 ~ 1.00（记忆不需要快，行为才需要）",
-            cfg.itemsCacheTtl or 0.5), 0.04)
+        ttlLabel = T(TtlText(cfg.itemsCacheTtl or 0.5), 0.04)
 
         -------------------------------------------------------------
         -- 豁免开关
@@ -575,7 +582,111 @@ local function BuildAdvancedPanel()
         MiniTick("详细诊断日志（报问题时开）", function (state)
             cfg.diag = state and 2 or 0
             SaveCfg()
-        end, (cfg.diag or 1) >= 2)
+        end, (cfg.diag or 0) >= 2)
+    end)
+end
+
+---------------------------------------------------------------------
+-- 性能调优面板：1.4.0 新增的帧节流与缓存开关
+-- 高级页面已经用满 0.78/0.85，这里单独开一页
+---------------------------------------------------------------------
+local function BuildPerfPanel()
+    if not _G.easySettings then return end
+
+    easySettings.AddMenu("XsCore · 性能", function (frame)
+        local list = easySettings.BasicList(frame, Vector2(0.72, 0.85))
+        local content = list.Content
+        local rt = content.RectTransform
+
+        local function T(t, h)
+            return GUI.TextBlock(GUI.RectTransform(Vector2(1, h or 0.04), rt), t, nil, nil)
+        end
+
+        local function MiniTick(text, cb, state)
+            local tb = GUI.TickBox(GUI.RectTransform(Vector2(1, 0.10), rt), text)
+            tb.Selected = state
+            tb.OnSelected = function ()
+                cb(tb.State == GUIComponent.ComponentState.Selected)
+            end
+            return tb
+        end
+
+        T("默认值已调好，通常不需要动。改完约 5 秒后 C# 重读配置。", 0.05)
+
+        -------------------------------------------------------------
+        -- 状态效果帧节流
+        -------------------------------------------------------------
+        T("状态效果帧节流（每 N 帧执行一次）", 0.04)
+
+        local aiSlider, aiLabel
+        local function AiText(v)
+            if v <= 1 then return "当前 1 帧（关闭，每帧都执行）" end
+            return string.format("当前 %d 帧    │    省 %.0f%%    │    1 = 关闭", v, (1 - 1 / v) * 100)
+        end
+        local function ApplyAi(v, fromSlider)
+            v = Clamp(math.floor((tonumber(v) or 3) + 0.5), 1, 8)
+            cfg.applyInterval = v
+            if not fromSlider and aiSlider then aiSlider.BarScrollValue = v end
+            if aiLabel then pcall(function() aiLabel.Text = AiText(v) end) end
+            SaveCfg()
+        end
+        aiSlider = easySettings.Slider(content, 1, 8, function (v) ApplyAi(v, true) end, cfg.applyInterval or 3)
+        aiLabel = T(AiText(cfg.applyInterval or 3), 0.03)
+
+        -------------------------------------------------------------
+        -- 表现层帧节流
+        -------------------------------------------------------------
+        T("表现层帧节流（音效 / HUD / 宠物心情）", 0.04)
+
+        local piSlider, piLabel
+        local function PiText(v)
+            if v <= 1 then return "当前 1 帧（关闭）" end
+            return string.format("当前 %d 帧    │    省 %.0f%%    │    0 或 1 = 关闭", v, (1 - 1 / v) * 100)
+        end
+        local function ApplyPi(v, fromSlider)
+            v = Clamp(math.floor((tonumber(v) or 2) + 0.5), 0, 8)
+            cfg.projInterval = v
+            if not fromSlider and piSlider then piSlider.BarScrollValue = v end
+            if piLabel then pcall(function() piLabel.Text = PiText(v) end) end
+            SaveCfg()
+        end
+        piSlider = easySettings.Slider(content, 0, 8, function (v) ApplyPi(v, true) end, cfg.projInterval or 2)
+        piLabel = T(PiText(cfg.projInterval or 2), 0.03)
+
+        -------------------------------------------------------------
+        -- 距离缓存
+        -------------------------------------------------------------
+        MiniTick("距离缓存（原版每个角色每帧遍历全场算距离）", function (state)
+            cfg.cachePlayerDist = state and 1 or 0
+            SaveCfg()
+        end, (cfg.cachePlayerDist or 1) ~= 0)
+
+        local pdSlider, pdLabel
+        local function PdText(v)
+            return string.format("当前每 %d 帧重算    │    越小越准，越大越省", v)
+        end
+        local function ApplyPd(v, fromSlider)
+            v = Clamp(math.floor((tonumber(v) or 8) + 0.5), 1, 60)
+            cfg.playerDistFrames = v
+            if not fromSlider and pdSlider then pdSlider.BarScrollValue = v end
+            if pdLabel then pcall(function() pdLabel.Text = PdText(v) end) end
+            SaveCfg()
+        end
+        pdSlider = easySettings.Slider(content, 1, 60, function (v) ApplyPd(v, true) end, cfg.playerDistFrames or 8)
+        pdLabel = T(PdText(cfg.playerDistFrames or 8), 0.03)
+
+        -------------------------------------------------------------
+        -- 实验性缓存（默认关）
+        -------------------------------------------------------------
+        MiniTick("缓存组件查找 GetComponent<T>（实验）", function (state)
+            cfg.cacheItemComponent = state and 1 or 0
+            SaveCfg()
+        end, (cfg.cacheItemComponent or 0) ~= 0)
+
+        MiniTick("缓存效果档位 GetActiveEffect（实验）", function (state)
+            cfg.cacheActiveEffect = state and 1 or 0
+            SaveCfg()
+        end, (cfg.cacheActiveEffect or 0) ~= 0)
     end)
 end
 
@@ -587,6 +698,16 @@ do
         print("[AILod] !! 高级面板注册失败: " .. tostring(err))
     end
 end
+
+do
+    local ok, err = pcall(BuildPerfPanel)
+    if ok then
+        print("[AILod] 性能面板已注册（XsCore · 性能）")
+    else
+        print("[AILod] !! 性能面板注册失败: " .. tostring(err))
+    end
+end
+
 
 -- 启动时把已有配置推给 C#（C# 侧未被 LuaCs 注册时退回配置文件热重载）
 do
