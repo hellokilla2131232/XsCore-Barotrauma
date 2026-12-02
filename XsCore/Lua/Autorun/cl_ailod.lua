@@ -583,35 +583,6 @@ local function BuildAdvancedPanel()
             cfg.diag = state and 2 or 0
             SaveCfg()
         end, (cfg.diag or 0) >= 2)
-    end)
-end
-
----------------------------------------------------------------------
--- 性能调优面板：1.4.0 新增的帧节流与缓存开关
--- 高级页面已经用满 0.78/0.85，这里单独开一页
----------------------------------------------------------------------
-local function BuildPerfPanel()
-    if not _G.easySettings then return end
-
-    easySettings.AddMenu("XsCore · 性能", function (frame)
-        local list = easySettings.BasicList(frame, Vector2(0.72, 0.85))
-        local content = list.Content
-        local rt = content.RectTransform
-
-        local function T(t, h)
-            return GUI.TextBlock(GUI.RectTransform(Vector2(1, h or 0.04), rt), t, nil, nil)
-        end
-
-        local function MiniTick(text, cb, state)
-            local tb = GUI.TickBox(GUI.RectTransform(Vector2(1, 0.10), rt), text)
-            tb.Selected = state
-            tb.OnSelected = function ()
-                cb(tb.State == GUIComponent.ComponentState.Selected)
-            end
-            return tb
-        end
-
-        T("默认值已调好，通常不需要动。改完约 5 秒后 C# 重读配置。", 0.05)
 
         -------------------------------------------------------------
         -- 状态效果帧节流
@@ -696,50 +667,6 @@ do
         print("[AILod] 高级面板已注册（XsCore · 高级）")
     else
         print("[AILod] !! 高级面板注册失败: " .. tostring(err))
-    end
-end
-
-do
-    local ok, err = pcall(BuildPerfPanel)
-    if ok then
-        print("[AILod] 性能面板已注册（XsCore · 性能）")
-    else
-        print("[AILod] !! 性能面板注册失败: " .. tostring(err))
-    end
-end
-
-
--- 启动时把已有配置推给 C#（C# 侧未被 LuaCs 注册时退回配置文件热重载）
-do
-    if AILodCs then
-        local ok = pcall(PushToCs)
-        if ok then
-            print("[AILod] 已把当前配置推给 C#")
-        end
-    else
-        print("[AILod] 配置同步模式（C# 每 5 秒读 AILod.cfg，改动约 5 秒生效）")
-    end
-end
-
--- 配置文件：放在面板之后处理，失败也不影响菜单
-do
-    local ok, err = pcall(function()
-        local exists = false
-        pcall(function() exists = System.IO.File.Exists(CFG_PATH) end)
-
-        if exists then
-            print("[AILod] 读取配置: " .. tostring(CFG_PATH))
-        else
-            local okw = SaveCfg()
-            if okw then
-                print("[AILod] 已创建默认配置: " .. tostring(CFG_PATH))
-            else
-                print("[AILod] !! 配置文件写入失败: " .. tostring(CFG_PATH))
-            end
-        end
-    end)
-    if not ok then
-        print("[AILod] !! 配置文件操作异常: " .. tostring(err) .. "（命令仍可用）")
     end
 end
 
