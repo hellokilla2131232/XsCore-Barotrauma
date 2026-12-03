@@ -1483,21 +1483,25 @@ namespace XsStatusThrottle
         }
 
         /// <summary>ApplyDamage 是最靠前的受伤入口，ApplyAffliction 有时不走。</summary>
+        /// <remarks>
+        /// 受伤的 key 直接用 Character.SpeciesName（本身已经是 Identifier），
+        /// 不再拼 "dmg:" 前缀 —— 原先每次调用都要走一次 ToString + 字符串拼接，
+        /// 而爬梯子、落地、撞墙都会触发 ApplyDamage，即使数值太小最后 return，
+        /// 探针这边已经分配了一次字符串。等于诊断自己在制造 GC 压力。
+        /// Identifier 是 struct，直接传值是零分配的。
+        /// </remarks>
         private static void DamageEventPrefix(Limb hitLimb)
         {
             try
             {
                 if (hitLimb == null) return;
-                // 用肢体名做 key（比固定字符串有信息量）
-                string k = "dmg";
-                try
+                Character ch = hitLimb.character;
+                if (ch != null && !ch.SpeciesName.IsEmpty)
                 {
-                    if (hitLimb.character != null && hitLimb.character.SpeciesName != null)
-                        k = "dmg:" + hitLimb.character.SpeciesName.ToString();
+                    RecordEvent(EvDamage, ch.SpeciesName);
+                    return;
                 }
-                catch { }
-                if (k.Length > 40) k = k.Substring(0, 40);
-                RecordEvent(EvDamage, new Identifier(k));
+                RecordEvent(EvDamage, Identifier.Empty);
             }
             catch { }
         }
