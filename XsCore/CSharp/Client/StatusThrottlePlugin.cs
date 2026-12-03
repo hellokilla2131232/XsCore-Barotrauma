@@ -159,8 +159,11 @@ namespace XsStatusThrottle
             var item = entity as Item;
             if (item == null || item.Prefab == null) return false;
 
+            // Identifier 是 struct，.Value 直接返回内部的 string 引用 —— 零分配。
+            // 原来用 .ToString()，Identifier.ToString() 会做一次规范化/拼接，
+            // 而这条路径在所有 Always/OnActive 效果上都会走（实测 35 万次/30 秒）。
             string id;
-            try { id = item.Prefab.Identifier.ToString(); }
+            try { id = item.Prefab.Identifier.Value; }
             catch { return false; }
             if (string.IsNullOrEmpty(id)) return false;
 
