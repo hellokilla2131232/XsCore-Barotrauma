@@ -2992,6 +2992,62 @@ namespace XsStatusThrottle
         }
 
         /// <summary>按当前模式判断这个效果该不该节流。</summary>
+        // ---------- 快速豁免与类型判定（零反射、零字符串分配）----------
+        //
+        // 背景：原 Prefix 每次调用都做两件事，在 314 万次/30 秒的量级下开销惊人：
+        //   _intervalField.GetValue()      反射 + 装箱      ~80ns
+        //   _typeProp.GetValue().ToString() 反射 + 分配字符串 ~280ns
+        // 而 StatusEffect.Interval 是 public 字段、StatusEffect.Type 是 public
+        // 属性且返回 ActionType 枚举 —— 直接访问即可，两者都接近 1ns。
+
+        /// <summary>一次性事件类型：永不节流。用枚举比较，不碰字符串。</summary>
+        private static bool IsEventOnlyActionType(ActionType at)
+        {
+            switch (at)
+            {
+                case ActionType.OnUse:
+                case ActionType.OnPicked:
+                case ActionType.OnSecondaryUse:
+                case ActionType.OnFailure:
+                case ActionType.OnBroken:   // 注意：OnDeath 与 OnBroken 同为 10，只能列一个
+                case ActionType.OnSevered:
+                case ActionType.OnImpact:
+                case ActionType.OnDamaged:
+                case ActionType.OnEating:
+                case ActionType.OnOpen:
+                case ActionType.OnClose:
+                case ActionType.OnSpawn:
+                case ActionType.OnSuccess:
+                case ActionType.OnAbility:
+                case ActionType.OnInserted:
+                case ActionType.OnRemoved:
+                case ActionType.OnDeconstructing:
+                case ActionType.OnDeconstructed:
+                case ActionType.OnTreatment:
+                case ActionType.OnProduceSpawned:
+                case ActionType.Undefined:
+                    return true;
+                default:
+                    return false;
+            }
+        }
+
+        /// <summary>设备黑名单：按 Item.Prefab.Identifier.Value 匹配，零分配。</summary>
+        private static bool IsNeverThrottleOwnerFast(Entity entity)
+        {
+            var item = entity as Item;
+            if (item == null || item.Prefab == null) return false;
+            string id;
+            try { id = item.Prefab.Identifier.Value; } catch { return false; }
+            if (string.IsNullOrEmpty(id)) return false;
+            for (int i = 0; i < _neverThrottleOwners.Length; i++)
+            {
+                if (id.IndexOf(_neverThrottleOwners[i], StringComparison.OrdinalIgnoreCase) >= 0)
+                    return true;
+            }
+            return false;
+        }
+
         private static bool ShouldThrottle(string sig, string typeStr)
         {
             // 模式 0（安全，默认）：只拦 Always，兼容所有 mod
@@ -3031,50 +3087,55 @@ namespace XsStatusThrottle
         private static bool Prefix(StatusEffect __instance, Entity entity)
         {
             if (__instance == null) return true;
-            if (_intervalField == null) return true;
+
+            _calls++;
+
+            // 低频维护：配置热重载 + 30 秒统计输出。
+            // 用计数器降频，避免每次调用都算 Stopwatch.Elapsed（TimeSpan 构造不便宜）。
+            if ((_calls & 255) == 0) Maintain();
 
             try
             {
-                _calls++;
-
-                object rawIv = _intervalField.GetValue(__instance);
-                float iv = rawIv is float f ? f : 0f;
-
-                // ★ 全量统计：不管拦不拦，先把签名和调用次数记下来
-                _allInstances.Add(__instance);
-                string sig = BuildSignature(__instance, entity);
-                long cur;
-                _bySig.TryGetValue(sig, out cur);
-                _bySig[sig] = cur + 1;
-
-                // 统计时钟（放在全量统计之后，保证日志一定会出来）
-                float now = (float)_clock.Elapsed.TotalSeconds;
-
-                // 每 5 秒检查一次配置改动（跟 AILod 同节奏）
-                CheckCfgReload(now);
-
-                if (now - _lastStatsAt > 30f)
-                {
-                    _lastStatsAt = now;
-                    DumpStats(now);
-                }
-
                 if (!_enabled) return true;
 
-                // 拦截判定 1：长间隔交给引擎自己控频
+                // 直接字段访问：StatusEffect.Interval 是 public 字段，不需要反射。
+                float iv = __instance.Interval;
+
+                // 长间隔交给引擎自己控频
                 if (iv >= _minRespect) return true;
 
-                // 拦截判定 2：按模式决定
-                string typeStr = null;
-                if (_typeField != null || _typeProp != null)
+                // 直接属性访问：StatusEffect.Type 是 public 属性，返回 ActionType 枚举。
+                // 原来走 _typeProp.GetValue() + .ToString()，每次约 280ns。
+                ActionType at = __instance.Type;
+
+                bool wantThrottle;
+                if (_mode <= 0)
                 {
-                    object tv = _typeField != null
-                        ? _typeField.GetValue(__instance)
-                        : _typeProp.GetValue(__instance);
-                    if (tv != null) typeStr = tv.ToString();
+                    // 模式 0（安全）：只拦 Always
+                    wantThrottle = (at == ActionType.Always);
+                }
+                else if (_mode >= 2)
+                {
+                    // 模式 2（强力）：除一次性事件外全拦
+                    wantThrottle = !IsEventOnlyActionType(at);
+                }
+                else
+                {
+                    // 模式 1（中等）：只拦 Always + OnActive，且排除设备黑名单
+                    //
+                    // 实测教训（20:33 那次）：
+                    //   OnWearing    —— 潜水服 EPSP 的 -50% 减伤全靠它每帧重新应用，
+                    //                   节流后减伤在空档期失效，等于没穿
+                    //   OnContaining —— 反应堆燃料检测、手电电池状态
+                    //   OnInserted   —— 弹匣计数、弹药状态
+                    // 这三类都是「状态持续生效」，性质等同 Always，不能碰。
+                    wantThrottle = (at == ActionType.Always || at == ActionType.OnActive);
                 }
 
-                if (!ShouldThrottle(sig, typeStr)) return true;
+                if (!wantThrottle) return true;
+
+                // 设备黑名单（只有中等模式需要）
+                if (_mode == 1 && IsNeverThrottleOwnerFast(entity)) return true;
 
                 // ★ 行为豁免：可手持 / 武器 / 弹丸 / 引信 / 推进器 的效果永不节流。
                 //   这些物品的每帧状态就是游戏行为本身（射速、投掷、引信、推进姿态）。
@@ -3093,12 +3154,13 @@ namespace XsStatusThrottle
                 }
 
                 // ★ 计时器/资源型效果永不节流：手雷引信、电池、燃料、激光充能。
-                //   拦了就是「每秒扣耐久」变慢 60 倍 → 手雷丢出去不炸、电池掉不下来。
                 if (ChangesConditionOrCharge(__instance))
                 {
                     _timerExempt++;
                     return true;
                 }
+
+                float now = (float)_clock.Elapsed.TotalSeconds;
 
                 float last;
                 if (_lastRun.TryGetValue(__instance, out last) && (now - last) < _throttle)
@@ -3106,9 +3168,10 @@ namespace XsStatusThrottle
                     _blocked++;
                     if (iv > 0f) _shortPressed++;
 
-                    long bc;
-                    _blockedBySig.TryGetValue(sig, out bc);
-                    _blockedBySig[sig] = bc + 1;
+                    // 统计采样：每 64 次才构造一次签名。
+                    // 原来每次调用都 BuildSignature（内部 2 次 ToString + 1 次拼接 = 3 个字符串分配），
+                    // 314 万次/30 秒 = 940 万个临时字符串，是累计分配 67GB 的主要来源之一。
+                    if ((_blocked & 63) == 0) SampleSignature(__instance, entity, true);
 
                     return false;
                 }
@@ -3121,12 +3184,53 @@ namespace XsStatusThrottle
                     Diag("节流表已清空重建");
                 }
 
+                if ((_calls & 63) == 0) SampleSignature(__instance, entity, false);
+
                 return true;
             }
             catch
             {
                 return true;
             }
+        }
+
+        /// <summary>低频维护：配置热重载 + 30 秒统计输出。</summary>
+        private static void Maintain()
+        {
+            try
+            {
+                float now = (float)_clock.Elapsed.TotalSeconds;
+                CheckCfgReload(now);
+                if (now - _lastStatsAt > 30f)
+                {
+                    _lastStatsAt = now;
+                    DumpStats(now);
+                }
+            }
+            catch { }
+        }
+
+        /// <summary>
+        /// 采样记录签名（每 64 次调用采一次）。
+        /// 输出时按 64 倍还原，见 DumpStats 里的采样说明。
+        /// </summary>
+        private static void SampleSignature(StatusEffect se, Entity entity, bool blocked)
+        {
+            try
+            {
+                _allInstances.Add(se);
+                string sig = BuildSignature(se, entity);
+                long cur;
+                _bySig.TryGetValue(sig, out cur);
+                _bySig[sig] = cur + 1;
+                if (blocked)
+                {
+                    long bc;
+                    _blockedBySig.TryGetValue(sig, out bc);
+                    _blockedBySig[sig] = bc + 1;
+                }
+            }
+            catch { }
         }
 
         // ---------- 帧率读取（用于不同模式的性能对照）----------
