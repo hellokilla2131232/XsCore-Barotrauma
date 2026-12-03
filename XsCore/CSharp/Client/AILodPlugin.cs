@@ -40,6 +40,47 @@ namespace XsAILod
         private static Harmony _harmony;
 
         private static bool _enabled = true;
+
+        /// <summary>
+        /// 当前进程是不是权威（决定 AI 行为的那一方）。
+        /// </summary>
+        /// <remarks>
+        /// Barotrauma 1.15.34.1 的实际结构（Cecil 核对）：
+        ///   GameMain.NetworkMember 就是 GameMain.Client（IL=2：ldsfld Client; ret）
+        ///   GameClient.IsServer 恒返回 false —— 客户端永远不是服务端
+        ///   GameServer 类型在 DedicatedServer.dll，不在 Barotrauma.dll
+        ///
+        /// 判断依据是 IsServerOwner（ownerKey 在构造时传入）：
+        ///   单人          Client == null                → 本地就是权威
+        ///   游戏内开服    Client.IsServerOwner = true   → 自己是 owner，跑服务端逻辑
+        ///   加入别人的服  Client.IsServerOwner = false  → 纯客户端
+        ///
+        /// AI 降频只在权威端有意义：AI 决策在服务端跑，
+        /// 客户端对 AICharacter.Update 降频只会让动画和音效卡顿。
+        /// </remarks>
+        private static bool IsAuthority()
+        {
+            try
+            {
+                if (GameMain.IsSingleplayer) return true;
+                var client = GameMain.Client;
+                if (client == null) return true;
+                return client.IsServerOwner;
+            }
+            catch { return true; }
+        }
+
+        /// <summary>身份描述，写进启动日志便于确认降频有没有生效。</summary>
+        private static string DescribeRole()
+        {
+            try
+            {
+                if (GameMain.IsSingleplayer) return "单人（AI 降频生效）";
+                if (IsAuthority()) return "多人·权威（主机，AI 降频生效）";
+                return "多人·客户端（AI 降频已跳过，动画保持全速）";
+            }
+            catch { return "身份未知"; }
+        }
         private static float _farRadius = 2000f;
         private static float _idleInterval = 0.25f;   // 闲置 AI 每 0.25 秒更新一次（4Hz）
         // ★ 原值 0.5f 太高：NPC 起步/慢走的 CurrentSpeed 往往只有 0.1~0.3，
@@ -201,8 +242,8 @@ namespace XsAILod
             PatchAll();
             Diag($"OnLoadCompleted 结束 | patch Update={_patched} | patch UpdateTargets={_targetPatched}");
             LuaCsLogger.Log(string.Format(
-                "[XsAILod] 已加载 | 远场 {0:F0}px | 闲置 AI 降频至 {1:F2}s | 已 patch {2} 个 Update 重载",
-                _farRadius, _idleInterval, _patched));
+                "[XsAILod] 已加载 | 远场 {0:F0}px | 闲置 AI 降频至 {1:F2}s | 已 patch {2} 个 Update 重载 | {3}",
+                _farRadius, _idleInterval, _patched, DescribeRole()));
         }
 
         // ---------- 诊断日志（控制台不好搜，直接写文件）----------
@@ -769,6 +810,11 @@ namespace XsAILod
             _prefixHits++;   // 无论后面走哪条路，先记账
             CheckConfigReload();
             if (!_enabled || __instance == null) return true;
+
+            // 多人：只让权威（服务端 / 主机）降 AI 频率。
+            // 纯客户端对 AICharacter.Update 降频，AI 的动画和音效会明显卡顿，
+            // 而 AI 决策本来就在服务端跑，客户端降频没有任何收益。
+            if (!IsAuthority()) return true;
 
             try
             {

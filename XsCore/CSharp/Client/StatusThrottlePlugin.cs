@@ -372,7 +372,9 @@ namespace XsStatusThrottle
                 _intervalField != null ? _intervalField.Name : "NULL",
                 _typeField != null ? _typeField.Name : (_typeProp != null ? _typeProp.Name + "(属性)" : "NULL"),
                 _patchedCount, ModeName(), _mode, _minRespect, _throttle));
+            LuaCsLogger.Log("[XsStatusThrottle] 身份 | " + DescribeRole());
             Diag(string.Format("===== XsStatusThrottle 启动 {0} =====", DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss")));
+            Diag("身份 | " + DescribeRole());
             Diag(string.Format("OnLoadCompleted | patched={0} | 模式={1}({2}) | minRespect={3:F2}s | throttle={4:F2}s | diag={5}",
                 _patchedCount, ModeName(), _mode, _minRespect, _throttle, _diagPath ?? "(无)"));
         }
@@ -757,6 +759,44 @@ namespace XsStatusThrottle
         // 关键：跳过的 deltaTime 必须累积，下次执行时补进去。
         // 否则纯 deltaTime 累加型效果（回血、中毒）会被少算。
         private static int _applyThrottle = 3;          // 0 或 1 = 关闭；3 = 每 3 帧一次
+
+        /// <summary>
+        /// 当前进程是不是权威（决定游戏逻辑的那一方）。
+        /// </summary>
+        /// <remarks>
+        /// Barotrauma 1.15.34.1 的实际结构（Cecil 核对）：
+        ///   GameMain.NetworkMember 就是 GameMain.Client（IL=2：ldsfld Client; ret）
+        ///   GameClient.IsServer 恒返回 false —— 客户端永远不是服务端
+        ///   GameServer 类型在 DedicatedServer.dll，不在 Barotrauma.dll
+        ///
+        /// 所以判断依据只能是 IsServerOwner（ownerKey 在构造时传入）：
+        ///   单人          Client == null                → 本地就是权威
+        ///   游戏内开服    Client.IsServerOwner = true   → 自己是 owner，跑服务端逻辑
+        ///   加入别人的服  Client.IsServerOwner = false  → 纯客户端
+        /// </remarks>
+        private static bool IsAuthority()
+        {
+            try
+            {
+                if (GameMain.IsSingleplayer) return true;
+                var client = GameMain.Client;
+                if (client == null) return true;
+                return client.IsServerOwner;
+            }
+            catch { return true; }   // 判断失败保守放行，保持原行为
+        }
+
+        /// <summary>身份描述，写进启动日志便于确认节流有没有生效。</summary>
+        private static string DescribeRole()
+        {
+            try
+            {
+                if (GameMain.IsSingleplayer) return "单人（状态效果节流生效）";
+                if (IsAuthority()) return "多人·权威（主机，状态效果节流生效）";
+                return "多人·客户端（状态效果节流已跳过）";
+            }
+            catch { return "身份未知"; }
+        }
 
         // ---------- Character.UpdateProjSpecific 帧节流 ----------
         // 单份环境实测单次 0.52~0.69ms，占 Human 的 Character.Update（1.21ms）的 57%。
@@ -2319,6 +2359,11 @@ namespace XsStatusThrottle
             if (_applyThrottle <= 1) return true;
             if (__instance == null) return true;
             if (deltaTime <= 0f) return true;
+
+            // 多人：只让权威（服务端 / 主机）降频。
+            // 纯客户端降频只会让本地显示慢于服务端，ClientRead 会覆盖回来，
+            // 白白多一次偏差，没有任何性能收益（服务端才是结算方）。
+            if (!IsAuthority()) return true;
 
             try
             {
