@@ -48,6 +48,9 @@ namespace XsAILod
         /// </summary>
         [ThreadStatic] private static int _aiDepth;
 
+        /// <summary>相机视野保护命中次数（IsVisible 挡下的调用）。</summary>
+        private static long _viewOk;
+
         /// <summary>
         /// 当前进程是不是权威（决定 AI 行为的那一方）。
         /// </summary>
@@ -797,7 +800,8 @@ namespace XsAILod
                         $"[XsAILod] 结果 | 跳过 {_skipped} | 通过 {_passed} | " +
                         $"跳过率 {(_skipped * 100.0 / totalCalls):F1}% | " +
                         $"受伤唤醒 {_damagedWake} | 计时表 {_next.Count} 个 | " +
-                        $"战斗={(_inCombat ? "是" : "否")} | 当前远场={(_inCombat ? _farRadius * CombatFarScale : _farRadius):F0}px");
+                        $"战斗={(_inCombat ? "是" : "否")} | 当前远场={(_inCombat ? _farRadius * CombatFarScale : _farRadius):F0}px | " +
+                        $"已patch {_patched} 个 | 视野保护 {_viewOk}");
                     DiagAndLog(
                         $"[XsAILod] 滞回 | 切换 {_lodFlips} 次（其中移动退出 {_moveExit}） | 降频中 {_isLod.Count} 个 | " +
                         $"进入阈值={(_inCombat ? _farRadius * CombatFarScale : _farRadius):F0}px " +
@@ -912,8 +916,19 @@ namespace XsAILod
                 float farOut = effectiveFar * LodExitRatio;         // 低于这个 → 退出降频
                 float distNow = NearestPlayerDist(__instance);
 
-                // 视野硬保护：玩家看得见的范围内永不降频
+                // 视野硬保护 ①：固定距离内一律不降频
                 if (distNow < LodViewGuardPx) return true;
+
+                // 视野硬保护 ②：只要在当前相机的可见范围内，一律不降频。
+                //
+                // 为什么单靠距离不够：900px 外但屏幕上能看到的 AI，
+                // 一旦被降频就表现为「站着不动 0.35 秒」，玩家看到的就是卡住。
+                //
+                // Character.DoVisibilityCheck(Camera) 用相机 WorldView 与角色包围盒
+                // （GetMaxExtent + 所有肢体灯光范围）做相交判断，比固定像素更贴近
+                // 「玩家真的能看见」。服务端 / 专用服务器没有相机，IsVisible 恒为 false，
+                // 这条不会误触发，也不影响服务端的降频收益。
+                try { if (__instance.IsVisible) { _viewOk++; return true; } } catch { }
 
                 bool wasLod;
                 _isLod.TryGetValue(__instance, out wasLod);
