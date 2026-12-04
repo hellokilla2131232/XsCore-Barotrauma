@@ -159,6 +159,13 @@ namespace XsAILod
 
         // ★ 视野硬保护：这个距离以内永远不降频（切换不该发生在玩家看得见的地方）
         private const float LodViewGuardPx = 900f;
+
+        /// <summary>
+        /// 多人时的视野保护半径。主机的 IsVisible 只覆盖主机自己的相机，
+        /// 客户端玩家的视野只能靠「离最近任何玩家的距离」兜底。
+        /// 1400px 约等于一个屏幕的高度，超出这个距离的 AI 在屏幕上已经很小。
+        /// </summary>
+        private const float MultiplayerViewGuardPx = 1400f;
         private static readonly Stopwatch _clock = Stopwatch.StartNew();
 
         private static long _skipped;
@@ -916,8 +923,16 @@ namespace XsAILod
                 float farOut = effectiveFar * LodExitRatio;         // 低于这个 → 退出降频
                 float distNow = NearestPlayerDist(__instance);
 
-                // 视野硬保护 ①：固定距离内一律不降频
-                if (distNow < LodViewGuardPx) return true;
+                // 视野硬保护 ①：固定距离内一律不降频。
+                //
+                // 多人时这个半径必须放大：NearestPlayerDist 覆盖所有玩家，
+                // 但 900px 小于一个屏幕的高度，客户端玩家在 900px 外仍可能看得见
+                // 被降频的 AI。主机的 IsVisible 只反映主机自己的相机，帮不上客户端，
+                // 所以靠距离兜底 —— 多人用 1400px（约一个屏幕），单人保持 900px。
+                float viewGuard = GameMain.IsMultiplayer
+                    ? Math.Max(LodViewGuardPx, MultiplayerViewGuardPx)
+                    : LodViewGuardPx;
+                if (distNow < viewGuard) return true;
 
                 // 视野硬保护 ②：只要在当前相机的可见范围内，一律不降频。
                 //
