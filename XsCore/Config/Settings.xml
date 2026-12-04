@@ -1,0 +1,165 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<!--
+  XsCore 运行时配置
+
+  用 LuaCs 的原生配置系统（而不是我们自己的 AILod.cfg），原因：
+    NetSync="ServerAuthority" 让主机成为唯一配置源，客户端自动跟随。
+    这样就不会出现「主机开了优化、客户端还按旧参数跑」的分歧。
+
+  注意：NetSync 的四个值 —— None / TwoWay / ServerAuthority / ClientOneWay。
+  这里全部用 ServerAuthority：主机改，客户端跟。
+-->
+<Configuration>
+  <Settings>
+
+    <!-- ============ AI 降频 ============ -->
+    <Setting Name="enabled" Type="bool" Value="true" NetSync="ServerAuthority">
+      <DisplayName>启用 AI 降频</DisplayName>
+      <Description>远处静止不动的 AI 降低更新频率</Description>
+      <DisplayCategory>AI 降频</DisplayCategory>
+      <Tooltip>关掉后 AI 全速更新，帧率会下降</Tooltip>
+    </Setting>
+
+    <Setting Name="farRadius" Type="float" Value="2000" NetSync="ServerAuthority">
+      <DisplayName>远场半径（像素）</DisplayName>
+      <Description>超过这个距离且静止的 AI 才算「远场」</Description>
+      <DisplayCategory>AI 降频</DisplayCategory>
+      <Tooltip>范围 1000~12000，建议 1500~3000</Tooltip>
+    </Setting>
+
+    <Setting Name="idleInterval" Type="float" Value="0.25" NetSync="ServerAuthority">
+      <DisplayName>闲置间隔（秒）</DisplayName>
+      <Description>远场 AI 多久更新一次</Description>
+      <DisplayCategory>AI 降频</DisplayCategory>
+      <Tooltip>范围 0.10~2.00，建议 0.20~0.35</Tooltip>
+    </Setting>
+
+    <Setting Name="combatAuto" Type="bool" Value="true" NetSync="ServerAuthority">
+      <DisplayName>战斗自适应</DisplayName>
+      <Description>检测到战斗时自动缩小远场半径</Description>
+      <DisplayCategory>AI 降频</DisplayCategory>
+      <Tooltip>避免战斗中远处 AI 反应过慢</Tooltip>
+    </Setting>
+
+    <!-- ============ 状态效果节流 ============ -->
+    <Setting Name="statusMode" Type="listString" Value="safe" NetSync="ServerAuthority">
+      <DisplayName>节流模式</DisplayName>
+      <Description>决定哪些状态效果允许被节流</Description>
+      <DisplayCategory>状态效果节流</DisplayCategory>
+      <Tooltip>safe 最兼容；medium 额外排除设备黑名单</Tooltip>
+      <Values>
+        <Value Value="safe" />
+        <Value Value="medium" />
+      </Values>
+    </Setting>
+
+    <Setting Name="targetInterval" Type="int" Value="3" NetSync="ServerAuthority">
+      <DisplayName>目标重算间隔（帧）</DisplayName>
+      <Description>敌人多久重新找一次目标</Description>
+      <DisplayCategory>AI 降频</DisplayCategory>
+      <Tooltip>范围 1~12，建议 3~6，越大越省</Tooltip>
+    </Setting>
+
+    <Setting Name="itemsCacheTtl" Type="float" Value="0.50" NetSync="ServerAuthority">
+      <DisplayName>物品表缓存（秒）</DisplayName>
+      <Description>AI 记忆「附近有什么」的有效期</Description>
+      <DisplayCategory>AI 降频</DisplayCategory>
+      <Tooltip>范围 0.10~3.00，建议 0.20~1.00</Tooltip>
+    </Setting>
+
+    <Setting Name="applyInterval" Type="int" Value="3" NetSync="ServerAuthority">
+      <DisplayName>状态效果节流（帧）</DisplayName>
+      <Description>角色身上的 buff 多久结算一次</Description>
+      <DisplayCategory>状态效果节流</DisplayCategory>
+      <Tooltip>范围 1~8，建议 2~4。1 = 关闭。跳过的帧会补算</Tooltip>
+    </Setting>
+
+    <Setting Name="behaviorExempt" Type="bool" Value="true" NetSync="ServerAuthority">
+      <DisplayName>手上的东西不受节流</DisplayName>
+      <Description>可手持 / 武器 / 引信的效果永不节流</Description>
+      <DisplayCategory>状态效果节流</DisplayCategory>
+      <Tooltip>关掉可能导致射速、投掷、引信异常</Tooltip>
+    </Setting>
+
+    <Setting Name="payloadExempt" Type="bool" Value="true" NetSync="ServerAuthority">
+      <DisplayName>会伤人的东西不受节流</DisplayName>
+      <Description>带伤害 / 爆炸的效果永不节流</Description>
+      <DisplayCategory>状态效果节流</DisplayCategory>
+      <Tooltip>关掉会导致中毒、燃烧、辐射变慢</Tooltip>
+    </Setting>
+
+    <!-- ============ 表现层 ============ -->
+    <Setting Name="projInterval" Type="int" Value="2" NetSync="ServerAuthority">
+      <DisplayName>表现层节流（帧）</DisplayName>
+      <Description>声音和界面多久刷新一次</Description>
+      <DisplayCategory>表现层</DisplayCategory>
+      <Tooltip>范围 0~8，建议 0 或 2。只影响观感和音效</Tooltip>
+    </Setting>
+
+    <!-- ============ 缓存 ============ -->
+    <Setting Name="cachePlayerDist" Type="bool" Value="true" NetSync="ServerAuthority">
+      <DisplayName>距离缓存</DisplayName>
+      <Description>少算「谁离玩家多远」（省得最多的一项）</Description>
+      <DisplayCategory>缓存</DisplayCategory>
+      <Tooltip>原版每个角色每帧遍历全场算距离，这是 O(n²)</Tooltip>
+    </Setting>
+
+    <Setting Name="playerDistFrames" Type="int" Value="8" NetSync="ServerAuthority">
+      <DisplayName>距离缓存重算间隔（帧）</DisplayName>
+      <Description>越小越准，越大越省</Description>
+      <DisplayCategory>缓存</DisplayCategory>
+      <Tooltip>范围 1~60，建议 4~12。8 帧约 130ms，察觉不到</Tooltip>
+    </Setting>
+
+    <Setting Name="cacheItemComponent" Type="bool" Value="false" NetSync="ServerAuthority">
+      <DisplayName>缓存组件查找（实验）</DisplayName>
+      <Description>记住物品有哪些零件</Description>
+      <DisplayCategory>缓存</DisplayCategory>
+      <Tooltip>模组改动物品结构后可能短暂显示异常</Tooltip>
+    </Setting>
+
+    <Setting Name="cacheActiveEffect" Type="bool" Value="false" NetSync="ServerAuthority">
+      <DisplayName>缓存效果档位（实验）</DisplayName>
+      <Description>记住 buff 当前在哪一档</Description>
+      <DisplayCategory>缓存</DisplayCategory>
+      <Tooltip>buff 强度剧变时效果可能延迟一两帧</Tooltip>
+    </Setting>
+
+    <Setting Name="cacheHulls" Type="bool" Value="false" NetSync="ServerAuthority">
+      <DisplayName>缓存船体列表（实验）</DisplayName>
+      <Description>记住船的舱室划分</Description>
+      <DisplayCategory>缓存</DisplayCategory>
+      <Tooltip>船体结构变动时可能延迟半秒</Tooltip>
+    </Setting>
+
+    <!-- ============ 诊断 ============ -->
+    <Setting Name="diag" Type="int" Value="0" NetSync="ServerAuthority">
+      <DisplayName>诊断等级</DisplayName>
+      <Description>0 = 不写日志（默认） 1 = 基础 2 = 全量</Description>
+      <DisplayCategory>诊断</DisplayCategory>
+      <Tooltip>排查问题才开，会持续写日志文件</Tooltip>
+    </Setting>
+
+    <Setting Name="modAttrib" Type="bool" Value="false" NetSync="ServerAuthority">
+      <DisplayName>记录各模组耗时（排查用）</DisplayName>
+      <Description>统计每个 mod 占用了多少时间</Description>
+      <DisplayCategory>诊断</DisplayCategory>
+      <Tooltip>平时关闭，排查时才开</Tooltip>
+    </Setting>
+
+    <Setting Name="itemSpread" Type="int" Value="0" NetSync="ServerAuthority">
+      <DisplayName>物品时间片分散</DisplayName>
+      <Description>把物品更新分摊到多帧</Description>
+      <DisplayCategory>状态效果节流</DisplayCategory>
+      <Tooltip>0 = 关闭，可选 2/4/8/16</Tooltip>
+    </Setting>
+
+    <Setting Name="itemSpreadAccum" Type="bool" Value="false" NetSync="ServerAuthority">
+      <DisplayName>时间片累积 deltaTime</DisplayName>
+      <Description>配合物品时间片分散使用</Description>
+      <DisplayCategory>状态效果节流</DisplayCategory>
+      <Tooltip>开启后跳过的帧会补算，数值更准但略慢</Tooltip>
+    </Setting>
+
+  </Settings>
+</Configuration>

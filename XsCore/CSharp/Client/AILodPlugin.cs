@@ -42,6 +42,13 @@ namespace XsAILod
         private static bool _enabled = true;
 
         /// <summary>
+        /// 线程内的 Prefix 嵌套深度。
+        /// AICharacter.Update 内部会调 base.Update()（= Character.Update），
+        /// 而 PatchAll 把两者都挂了 Prefix —— 同一次逻辑更新会进来两次。
+        /// </summary>
+        [ThreadStatic] private static int _aiDepth;
+
+        /// <summary>
         /// 当前进程是不是权威（决定 AI 行为的那一方）。
         /// </summary>
         /// <remarks>
@@ -805,7 +812,31 @@ namespace XsAILod
         }
 
         // ---------- 节流 Prefix ----------
+        /// <summary>
+        /// Harmony 入口。只做线程内深度控制，真正的判断在 PrefixCore。
+        ///
+        /// 为什么需要这一层：
+        ///   AICharacter.Update 内部调用 base.Update()，也就是 Character.Update。
+        ///   PatchAll 把「Character 自己声明的 Update」和「AICharacter 自己声明的 Update」
+        ///   都挂了 Prefix，所以一次 AI 逻辑更新会进这个方法两次。
+        ///   不做深度控制的话，Prefix 命中数翻倍、降频判断被重复执行，
+        ///   还会让「跳过率」这类统计失真。
+        /// </summary>
         private static bool Prefix(Character __instance)
+        {
+            if (_aiDepth > 0) return true;   // 内层（base.Update）直接放行
+            _aiDepth = 1;
+            try
+            {
+                return PrefixCore(__instance);
+            }
+            finally
+            {
+                _aiDepth = 0;
+            }
+        }
+
+        private static bool PrefixCore(Character __instance)
         {
             _prefixHits++;   // 无论后面走哪条路，先记账
             CheckConfigReload();

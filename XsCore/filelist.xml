@@ -1,7 +1,11 @@
 ﻿<?xml version="1.0" encoding="utf-8"?>
 <contentpackage name="XsCore 性能优化" corepackage="false" modversion="1.4.0" gameversion="1.15.34.1">
-  <!-- 纯性能优化包，不依赖任何内容模组
-       C# : StatusThrottle（状态效果节流） + AILod（AI 距离分级）
-       Lua: xsperffix（战斗状态感知，自动兼容 Performance Fix）
-       使用前提：LuaCs 设置里 Are C# Mods Allowed 必须为 Enabled -->
+    <!-- 纯性能优化包，不依赖任何内容模组
+         C# : StatusThrottle（状态效果节流） + AILod（AI 距离分级）
+              CacheExt（组件/档位/船体/距离缓存） + GetItemsCache（物品表缓存）
+         Lua: xsperffix（战斗状态感知，自动兼容 Performance Fix）
+         使用前提：LuaCs 设置里 Are C# Mods Allowed 必须为 Enabled -->
+    <!-- 必须声明 LuaCs 依赖：没有它时 C# 插件会静默失效（mod 照常加载、面板空白、无报错）。
+         加上这条游戏会明确提示缺少前置。 -->
+    <Dependency identifier="luacs" names="LuaCsForBarotrauma" ids="2559634234" SteamAppIds="" isoptional="False" order="Below" />
 </contentpackage>
