@@ -335,20 +335,65 @@ namespace XsAILod
                 string path = ConfigPath;
                 if (File.Exists(path)) return;
 
+                // 注意：这里必须和发布默认值完全一致。
+                // 之前写的是 farRadius=6000 且只有 4 个键 —— 玩家装完 mod 生成的配置
+                // 会让 AI 几乎不降频（6000px 外才触发），等于这个功能形同虚设。
                 string content =
                     "# XsAILod 配置文件\n" +
                     "# 改完保存，游戏内 5 秒内自动重载，不用重启\n" +
                     "#\n" +
-                    "# farRadius   : 远场半径（px），超出此距离的站桩 AI 才降频\n" +
-                    "#                范围 1000 ~ 12000，建议 6000 ~ 8000\n" +
-                    "# idleInterval: 降频后的更新间隔（秒）\n" +
+                    "# ===== AI 降频 =====\n" +
+                    "# enabled      : 总开关\n" +
+                    "# farRadius    : 远场半径（px），超出此距离的站桩 AI 才降频\n" +
+                    "#                范围 1000 ~ 12000，建议 1500 ~ 3000\n" +
+                    "# idleInterval : 降频后的更新间隔（秒）\n" +
                     "#                范围 0.10 ~ 2.00，建议 0.25 ~ 0.50\n" +
-                    "# enabled     : 总开关\n" +
+                    "# combatAuto   : 战斗时自动缩小远场半径\n" +
+                    "# targetInterval: 敌人多久重新找一次目标（帧），1 = 每帧\n" +
+                    "# itemsCacheTtl: AI 记忆「附近有什么」的有效期（秒）\n" +
+                    "#\n" +
+                    "# ===== 状态效果节流 =====\n" +
+                    "# statusMode   : safe = 只拦 Always（最兼容） / medium = 额外排除设备\n" +
+                    "# applyInterval: 角色身上的 buff 多久结算一次（帧），1 = 关闭\n" +
+                    "# behaviorExempt: 1 = 可手持/武器/引信的效果不节流\n" +
+                    "# payloadExempt : 1 = 带伤害/爆炸的效果不节流\n" +
+                    "# itemSpread   : 物品时间片分散，0 = 关闭，可选 2/4/8/16\n" +
+                    "# itemSpreadAccum: 1 = 时间片累积 deltaTime\n" +
+                    "#\n" +
+                    "# ===== 表现层 =====\n" +
+                    "# projInterval : 声音和界面多久刷新一次（帧），0 或 1 = 关闭\n" +
+                    "#\n" +
+                    "# ===== 缓存 =====\n" +
+                    "# cachePlayerDist : 1 = 缓存「离最近玩家多远」（省得最多的一项）\n" +
+                    "# playerDistFrames: 距离缓存多少帧重算一次\n" +
+                    "# cacheItemComponent: 1 = 缓存 Item.GetComponent（实验）\n" +
+                    "# cacheActiveEffect : 1 = 缓存 Affliction.GetActiveEffect（实验）\n" +
+                    "# cacheHulls        : 1 = 缓存 Submarine.GetHulls（实验）\n" +
+                    "#\n" +
+                    "# ===== 诊断 =====\n" +
+                    "# diag         : 0 = 不写日志（默认） 1 = 基础 2 = 全量\n" +
+                    "# modAttrib    : 1 = 记录各模组耗时（排查用）\n" +
                     "\n" +
-                    "farRadius=6000\n" +
+                    "farRadius=2000\n" +
                     "idleInterval=0.25\n" +
                     "enabled=true\n" +
-                    "combatAuto=true\n";
+                    "combatAuto=true\n" +
+                    "statusMode=safe\n" +
+                    "targetInterval=3\n" +
+                    "itemsCacheTtl=0.50\n" +
+                    "behaviorExempt=1\n" +
+                    "payloadExempt=1\n" +
+                    "itemSpread=0\n" +
+                    "itemSpreadAccum=0\n" +
+                    "modAttrib=0\n" +
+                    "diag=0\n" +
+                    "applyInterval=3\n" +
+                    "projInterval=2\n" +
+                    "cacheItemComponent=0\n" +
+                    "cacheActiveEffect=0\n" +
+                    "cacheHulls=0\n" +
+                    "cachePlayerDist=1\n" +
+                    "playerDistFrames=8\n";
 
                 File.WriteAllText(path, content, new UTF8Encoding(false));
                 _lastConfigWrite = File.GetLastWriteTimeUtc(path);
