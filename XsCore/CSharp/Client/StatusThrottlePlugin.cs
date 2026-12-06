@@ -492,6 +492,8 @@ namespace XsStatusThrottle
         private static void NearbyPrefix(StatusEffect __instance, Vector2 worldPosition, List<ISerializableEntity> targets, out int __state)
         {
             __state = targets != null ? targets.Count : 0;
+            // 这里后面要反射读 range，diag 关闭时完全没必要
+            if (_diagLevel < 1) return;
             try
             {
                 _nearbyCalls++;
@@ -665,12 +667,17 @@ namespace XsStatusThrottle
         private static bool ItemUpdatePrefix(Item __instance, ref float deltaTime)
         {
             if (__instance == null) return true;
+
+            // 既不开 itemSpread 也不开 diag → 什么都不用做，直接放行。
+            // 没有这条时，每个物品每帧都要过 EnsureItemArrays + 数组索引。
+            if (_itemSpread <= 1 && _diagLevel < 1) return true;
+
             EnsureItemArrays();
 
             ushort id = (ushort)__instance.ID;
 
-            // 物品清册：与 itemSpread 无关，每个 Item.ID 首次进来记一次
-            if (_profiledById != null && !_profiledById[id])
+            // 物品清册：只在诊断开启时记（与 itemSpread 无关）
+            if (_diagLevel >= 1 && _profiledById != null && !_profiledById[id])
             {
                 _profiledById[id] = true;
                 ProfilePrefab(__instance);
@@ -1215,11 +1222,12 @@ namespace XsStatusThrottle
 
         private static void ModAttribPrefix(out long __state)
         {
-            __state = Stopwatch.GetTimestamp();
+            __state = _diagLevel >= 1 ? Stopwatch.GetTimestamp() : 0;
         }
 
         private static void ModAttribPostfix(MethodBase __originalMethod, long __state)
         {
+            if (__state == 0) return;
             try
             {
                 string owner;
@@ -1477,6 +1485,7 @@ namespace XsStatusThrottle
 
         private static void AfflictEventPrefix(Affliction affliction)
         {
+            if (_diagLevel < 1) return;
             try
             {
                 if (affliction == null) return;
@@ -1495,6 +1504,7 @@ namespace XsStatusThrottle
         /// </remarks>
         private static void DamageEventPrefix(Limb hitLimb)
         {
+            if (_diagLevel < 1) return;
             try
             {
                 if (hitLimb == null) return;
@@ -1542,43 +1552,46 @@ namespace XsStatusThrottle
             return true;
         }
 
-        private static void ProjPrefix(out long __state) { __state = Stopwatch.GetTimestamp(); _nProj++; }
-        private static void ProjPostfix(long __state) { _tProj += Stopwatch.GetTimestamp() - __state; }
-        private static void MissionPrefix(out long __state) { __state = Stopwatch.GetTimestamp(); _nMission++; }
-        private static void MissionPostfix(long __state) { _tMission += Stopwatch.GetTimestamp() - __state; }
-        private static void GameModePrefix(out long __state) { __state = Stopwatch.GetTimestamp(); _nGameMode++; }
-        private static void GameModePostfix(long __state) { _tGameMode += Stopwatch.GetTimestamp() - __state; }
+        private static void ProjPrefix(out long __state) { __state = _diagLevel >= 1 ? Stopwatch.GetTimestamp() : 0; _nProj++; }
+        private static void ProjPostfix(long __state) { if (__state == 0) return; _tProj += Stopwatch.GetTimestamp() - __state; }
+        private static void MissionPrefix(out long __state) { __state = _diagLevel >= 1 ? Stopwatch.GetTimestamp() : 0; _nMission++; }
+        private static void MissionPostfix(long __state) { if (__state == 0) return; _tMission += Stopwatch.GetTimestamp() - __state; }
+        private static void GameModePrefix(out long __state) { __state = _diagLevel >= 1 ? Stopwatch.GetTimestamp() : 0; _nGameMode++; }
+        private static void GameModePostfix(long __state) { if (__state == 0) return; _tGameMode += Stopwatch.GetTimestamp() - __state; }
 
         private static void EventMgrPrefix(out long __state)
         {
-            __state = Stopwatch.GetTimestamp();
+            __state = _diagLevel >= 1 ? Stopwatch.GetTimestamp() : 0;
             _nEventMgr++;
         }
 
         private static void EventMgrPostfix(long __state)
         {
+            if (__state == 0) return;
             _tEventMgr += Stopwatch.GetTimestamp() - __state;
         }
 
         private static void SessionPrefix(out long __state)
         {
-            __state = Stopwatch.GetTimestamp();
+            __state = _diagLevel >= 1 ? Stopwatch.GetTimestamp() : 0;
             _nSession++;
         }
 
         private static void SessionPostfix(long __state)
         {
+            if (__state == 0) return;
             _tSession += Stopwatch.GetTimestamp() - __state;
         }
 
         private static void LuaEventPrefix(string eventName, out long __state)
         {
-            __state = Stopwatch.GetTimestamp();
+            __state = _diagLevel >= 1 ? Stopwatch.GetTimestamp() : 0;
             _nLua++;
         }
 
         private static void LuaEventPostfix(string eventName, long __state)
         {
+            if (__state == 0) return;
             long d = Stopwatch.GetTimestamp() - __state;
             _tLua += d;
             try
@@ -1595,11 +1608,12 @@ namespace XsStatusThrottle
 
         private static void LightUpdatePrefix(out long __state)
         {
-            __state = Stopwatch.GetTimestamp();
+            __state = _diagLevel >= 1 ? Stopwatch.GetTimestamp() : 0;
         }
 
         private static void LightUpdatePostfix(Barotrauma.Items.Components.LightComponent __instance, long __state)
         {
+            if (__state == 0) return;
             long d = Stopwatch.GetTimestamp() - __state;
             _tLight += d;
             _nLight++;
@@ -1622,6 +1636,12 @@ namespace XsStatusThrottle
 
         private static void GameMainUpdatePrefix()
         {
+            // 帧计数是功能性的（applyInterval / projInterval 按帧节流），必须无条件递增。
+            _gameFrame++;
+
+            // 下面全是诊断用的时间戳，diag=0 时不需要。
+            if (_diagLevel < 1) return;
+
             long nowTicks = Stopwatch.GetTimestamp();
             if (_updateEndTicks > 0)
             {
@@ -1629,7 +1649,6 @@ namespace XsStatusThrottle
                 _lastDrawGapTicks = nowTicks - _updateEndTicks;
             }
             _frameStartTicks = nowTicks;
-            _gameFrame++;
             // 不清 _lastFrameWasDrop：它表示「上一帧被判为卡顿」，
             // 本帧的 Item.Update 采样要用这个信息，清零点在 Postfix 末尾。
             _tItem = _tChar = _tApply = _tHull = _tAff = 0;
@@ -1650,6 +1669,11 @@ namespace XsStatusThrottle
 
         private static void GameMainUpdatePostfix(GameMain __instance, GameTime gameTime)
         {
+            // diag=0 时整个卡顿检测都不需要：
+            // 这里每帧都要算中位数（排序 90 个 float）、跑事件采集、判断异常帧。
+            // 这些在玩家关掉诊断后纯属浪费 —— 直接返回。
+            if (_diagLevel < 1) return;
+
             try
             {
                 float ms = (float)gameTime.ElapsedGameTime.TotalMilliseconds;
@@ -2153,13 +2177,14 @@ namespace XsStatusThrottle
 
         private static bool ItemUpdateProbe(Item __instance, ref float deltaTime, out long __state)
         {
-            __state = Stopwatch.GetTimestamp();
+            __state = _diagLevel >= 1 ? Stopwatch.GetTimestamp() : 0;
             _itemUpdateCalls++;
             return ItemUpdatePrefix(__instance, ref deltaTime);
         }
 
         private static void ItemUpdateTimePostfix(Item __instance, long __state)
         {
+            if (__state == 0) return;
             long d = Stopwatch.GetTimestamp() - __state;
             _tItem += d;
             _nItem++;
@@ -2206,12 +2231,13 @@ namespace XsStatusThrottle
         }
         private static void HullUpdatePrefix(out long __state)
         {
-            __state = Stopwatch.GetTimestamp();
+            __state = _diagLevel >= 1 ? Stopwatch.GetTimestamp() : 0;
             _hullUpdateCalls++;
         }
 
         private static void HullUpdateTimePostfix(long __state)
         {
+            if (__state == 0) return;
             _tHull += Stopwatch.GetTimestamp() - __state;
             _nHull++;
         }
@@ -2295,7 +2321,7 @@ namespace XsStatusThrottle
 
         private static void AffUpdatePrefix(out long __state)
         {
-            __state = Stopwatch.GetTimestamp();
+            __state = _diagLevel >= 1 ? Stopwatch.GetTimestamp() : 0;
             if (_affDepth == 0) { _affUpdateCalls++; _nAff++; }
             _affDepth++;
         }
@@ -2311,13 +2337,14 @@ namespace XsStatusThrottle
         private static void AffTimePostfix(long __state)
         {
             if (_affDepth > 0) _affDepth--;
+            if (__state == 0) return;    // diag 关闭
             if (_affDepth > 0) return;   // 子类 → base 的嵌套调用，内层不计时
             _tAff += Stopwatch.GetTimestamp() - __state;
         }
 
         private static void CharUpdateTimePrefix(out long __state)
         {
-            __state = Stopwatch.GetTimestamp();
+            __state = _diagLevel >= 1 ? Stopwatch.GetTimestamp() : 0;
             if (_charDepth == 0) _nChar++;   // 只在最外层计数
             _charDepth++;
         }
@@ -2325,6 +2352,7 @@ namespace XsStatusThrottle
         private static void CharUpdateTimePostfix(Character __instance, long __state)
         {
             if (_charDepth > 0) _charDepth--;
+            if (__state == 0) return;    // diag 关闭
             // 嵌套调用（AICharacter.Update → base.Update）内层不计时，外层会算总时长
             if (_charDepth > 0) return;
 
@@ -2459,12 +2487,16 @@ namespace XsStatusThrottle
         // ---------- 区块计时 ----------
         private static void BlkPrefix(out long __state)
         {
-            __state = Stopwatch.GetTimestamp();
+            __state = _diagLevel >= 1 ? Stopwatch.GetTimestamp() : 0;
         }
 
         private static void BlkPostfix(System.Reflection.MethodBase __originalMethod, long __state,
                                       object __instance, bool __runOriginal)
         {
+            // diag=0 时完全不进（Prefix 那边已经把 __state 置 0），
+            // 否则下面每次都要拼 key 字符串 —— 18 个区块方法在热路径上，开销很大。
+            if (__state == 0) return;
+
             // __runOriginal=false 说明被别的 Prefix 拦了（如 ApplyStatusEffects 节流），
             // 原方法没执行。这种情况下计入会严重拉低单次均值，所以直接丢弃。
             if (!__runOriginal) return;
@@ -2562,12 +2594,13 @@ namespace XsStatusThrottle
         {
             _tDraw = 0;                 // 每帧 Draw 从这里重新计时（清零点必须在这里，不能在 Update 里）
             _nDraw = 0;
-            __state = Stopwatch.GetTimestamp();
+            __state = _diagLevel >= 1 ? Stopwatch.GetTimestamp() : 0;
             _nDraw++;
         }
 
         private static void DrawTimePostfix(long __state)
         {
+            if (__state == 0) return;
             _tDraw += Stopwatch.GetTimestamp() - __state;
         }
 
