@@ -1,15 +1,15 @@
-# XsCore Performance Optimizer for Barotrauma
+# LAPA Performance Optimizer for Barotrauma
 
-[![Download latest](https://img.shields.io/badge/Download-Latest-brightgreen?style=for-the-badge)](https://github.com/hellokilla2131232/XsCore-Barotrauma/releases/latest)
-[![Barotrauma](https://img.shields.io/badge/Barotrauma-1.15.33.2-blue)](https://github.com/hellokilla2131232/XsCore-Barotrauma)
+[![Download latest](https://img.shields.io/badge/Download-Latest-brightgreen?style=for-the-badge)](https://github.com/hellokilla2131232/LAPA-Barotrauma/releases/latest)
+[![Barotrauma](https://img.shields.io/badge/Barotrauma-1.15.33.2-blue)](https://github.com/hellokilla2131232/LAPA-Barotrauma)
 [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
-[![Release](https://img.shields.io/github/v/release/hellokilla2131232/XsCore-Barotrauma)](https://github.com/hellokilla2131232/XsCore-Barotrauma/releases)
+[![Release](https://img.shields.io/github/v/release/hellokilla2131232/LAPA-Barotrauma)](https://github.com/hellokilla2131232/LAPA-Barotrauma/releases)
 
 > A pure optimization mod for *Barotrauma*, built around one specific problem: **stutter during AI combat**.
 > Mod version: **1.1.1** ｜ Target game: **1.15.33.2**
 > Only requirement: **C# scripting must be enabled in LuaCs**
 
-**Download**: <https://github.com/hellokilla2131232/XsCore-Barotrauma/releases/latest>
+**Download**: <https://github.com/hellokilla2131232/LAPA-Barotrauma/releases/latest>
 
 中文说明：[README.md](README.md)
 
@@ -27,23 +27,23 @@ Result: status-effect call volume down **27.5%** (151,400 of 549,720 calls inter
 
 ## Changelog
 
-Full history in [changes.md](changes.md) (Chinese, the canonical log). Latest build on the [Releases](https://github.com/hellokilla2131232/XsCore-Barotrauma/releases) page.
+Full history in [changes.md](changes.md) (Chinese, the canonical log). Latest build on the [Releases](https://github.com/hellokilla2131232/LAPA-Barotrauma/releases) page.
 
 ## Installation
 
 ### 1. Download and place
 
-Grab **`XsCore-v*.zip`** from [Releases](https://github.com/hellokilla2131232/XsCore-Barotrauma/releases/latest) and extract it into the game root so you get:
+Grab **`LAPA-v*.zip`** from [Releases](https://github.com/hellokilla2131232/LAPA-Barotrauma/releases/latest) and extract it into the game root so you get:
 
 ```
-Barotrauma/LocalMods/XsCore/          three C# plugins + five Lua scripts
+Barotrauma/LocalMods/LAPA/          three C# plugins + five Lua scripts
 ```
 
 **Which file on the Release page**:
 
 | File | What it is | Download? |
 |---|---|---|
-| **`XsCore-v*.zip`** | The mod itself | **Yes — the only one you need** |
+| **`LAPA-v*.zip`** | The mod itself | **Yes — the only one you need** |
 | `SHA256SUMS.txt` | Checksums of the built artifacts | Optional, for verifying the download |
 | `Source code (zip / tar.gz)` | GitHub auto-generated repo snapshot | **No** — not a usable mod package |
 | `Release attestation (json)` | GitHub build provenance | No |
@@ -52,7 +52,7 @@ There is only **one** zip, so there is no “which one do I install” choice.
 
 ### 2. Enable in game
 
-`Settings` → `Mods` → tick **XsCore 性能优化**.
+`Settings` → `Mods` → tick **LAPA 性能优化**.
 
 ### 3. Confirm the C# switch
 
@@ -83,7 +83,7 @@ Restart the server to apply. Singleplayer is unaffected.
 
 ## What is inside
 
-### XsCore (main package)
+### LAPA (main package)
 
 | Module | Layer | Purpose | Parameters |
 |---|---|---|---|
@@ -94,7 +94,7 @@ Restart the server to apply. Singleplayer is unaffected.
 | **xsperffix.lua** | Lua | Combat awareness | Pushes combat participants into the priority queue; auto-detects Performance Fix and switches to compatible mode |
 | **cl_status.lua** | Lua | One-shot health check | Command `cl_status` |
 
-### XsCore is the only package
+### LAPA is the only package
 
 No companion patch is needed. Any `type="Always"` effect missing an `interval` — from Barotraumatic or any other content pack — is covered centrally by `StatusThrottlePlugin` at the code level. BT alone ships 194 such effects; patching XML files one by one cannot scale to that, and would silently rot every time the source mod updates.
 
@@ -112,16 +112,16 @@ No companion patch is needed. Any `type="Always"` effect missing an `interval` �
 Open the console (`` ` ``) after launch; all four lines should be present:
 
 ```
-[XsStatusThrottle] 已加载 | interval字段=Interval | type字段=Type(属性) | 已 patch N 个 Apply 重载 | 节流 1.00s
-[XsAILod] 已加载 | 远场 6000px | 闲置 AI 降频至 0.25s | 已 patch N 个 Update 重载
-[XsGetItemsCache] 初始化 | TTL=0.50s | 缓存 Submarine.GetItems，所有 AI 共享
-[XsPerf] 已启用：模式=独立/兼容 | 战区半径=3000
+[LAPA-StatusThrottle] 已加载 | interval字段=Interval | type字段=Type(属性) | 已 patch N 个 Apply 重载 | 节流 1.00s
+[LAPA-AILod] 已加载 | 远场 6000px | 闲置 AI 降频至 0.25s | 已 patch N 个 Update 重载
+[LAPA-GetItemsCache] 初始化 | TTL=0.50s | 缓存 Submarine.GetItems，所有 AI 共享
+[LAPA-Perf] 已启用：模式=独立/兼容 | 战区半径=3000
 ```
 
 After 30 seconds in game:
 
 ```
-[XsGetItemsCache] 命中 X/Y (Z%) | 缓存条目 N
+[LAPA-GetItemsCache] 命中 X/Y (Z%) | 缓存条目 N
 ```
 
 Higher is better; aim for **> 80%**. Below 50% means little AI is calling `GetItems` — that cost was not your bottleneck anyway.
@@ -135,7 +135,7 @@ No conflict — they are complementary.
 | System | Scope |
 |---|---|
 | Performance Fix | Global tick pacing, intervals, light merging |
-| XsCore | Intercepts specific engine calls and skips by condition |
+| LAPA | Intercepts specific engine calls and skips by condition |
 
 `xsperffix.lua` probes for Performance Fix at startup; when found it enters **compatible mode**: it does not take over intervals or the priority table and only appends combat participants. The log line shows `模式=兼容`.
 
@@ -143,7 +143,7 @@ No conflict — they are complementary.
 
 **No compatibility patch required.**
 
-XsCore shipped an `XsBtFix` companion before 1.1.0 (a full copy of BT's `bt_stalker.xml` / `bt_teleglitch.xml` with `interval` attributes added). It was **removed in 1.1.1**:
+LAPA shipped an `XsBtFix` companion before 1.1.0 (a full copy of BT's `bt_stalker.xml` / `bt_teleglitch.xml` with `interval` attributes added). It was **removed in 1.1.1**:
 
 | Problem | Detail |
 |---|---|

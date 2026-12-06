@@ -1,5 +1,5 @@
 -- =====================================================================
--- XsStatus 一键体检：检查所有优化模组是否生效
+-- LAPA-Status 一键体检：检查所有优化模组是否生效
 -- 命令：cl_status
 -- =====================================================================
 
@@ -29,17 +29,17 @@ Game.AddCommand("cl_status", "检查所有优化模组的加载状态", function
     local pf = TryRead(function() return PerformanceFix ~= nil and PerformanceFix.Config ~= nil end)
     print(string.format("  %s Performance Fix%s", ok(pf), pf and "" or "（未加载或未启用）"))
 
-    -- XsPerf
-    local xp = TryRead(function() return XsPerf ~= nil end)
-    print(string.format("  %s XsPerf（战斗状态感知）", ok(xp)))
+    -- LAPAPerf
+    local xp = TryRead(function() return LAPAPerf ~= nil end)
+    print(string.format("  %s LAPAPerf（战斗状态感知）", ok(xp)))
 
-    -- XsLight
-    local xl = TryRead(function() return XsLight ~= nil end)
-    print(string.format("  %s XsLight（光照感知）", ok(xl)))
+    -- LAPALight
+    local xl = TryRead(function() return LAPALight ~= nil end)
+    print(string.format("  %s LAPALight（光照感知）", ok(xl)))
 
     -- 光照参数抽查
     if xl then
-        local minf = TryRead(function() return XsLight.CFG and XsLight.CFG.MinFactor end)
+        local minf = TryRead(function() return LAPALight.CFG and LAPALight.CFG.MinFactor end)
         if minf then
             print(string.format("        全黑感知系数 = %.2f", minf))
         end
@@ -93,7 +93,7 @@ Game.AddCommand("cl_status", "检查所有优化模组的加载状态", function
     end
 
     print("")
-    print("[C# 层]（启动日志里搜 [XsStatusThrottle] / [XsAILod]）")
+    print("[C# 层]（启动日志里搜 [LAPA-StatusThrottle] / [LAPA-AILod]）")
 
     local ci = TryRead(function() return Game.characterUpdateInterval end)
     local mi = TryRead(function() return Game.mapEntityUpdateInterval end)
@@ -101,7 +101,7 @@ Game.AddCommand("cl_status", "检查所有优化模组的加载状态", function
     print(string.format("  characterUpdateInterval  = %s", tostring(ci)))
     print(string.format("  mapEntityUpdateInterval  = %s", tostring(mi)))
     print(string.format("  poweredUpdateInterval    = %s", tostring(pi)))
-    print("  （这三个值被改过 → Performance Fix 或 XsPerf 在管）")
+    print("  （这三个值被改过 → Performance Fix 或 LAPAPerf 在管）")
 
     ---------------------------------------------------------------
     -- 三、运行时指标
@@ -133,9 +133,9 @@ Game.AddCommand("cl_status", "检查所有优化模组的加载状态", function
     ---------------------------------------------------------------
     print("")
     print("[其它诊断命令]")
-    print("  cl_perf          帧时间统计（XsPerf）")
+    print("  cl_perf          帧时间统计（LAPAPerf）")
     print("  cl_perf_mode     兼容/独立模式")
-    print("  cl_light_probe   光照度与物种判定（XsLight）")
+    print("  cl_light_probe   光照度与物种判定（LAPALight）")
     print("  cl_light         切换光照感知")
     print("========================================")
     print("")

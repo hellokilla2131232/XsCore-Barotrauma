@@ -15,7 +15,7 @@
 
 -- 本文件所在目录（LuaCs 传入的第一个参数就是包目录）
 local MOD_PATH = select(1, ...) or ""
--- 统一成正斜杠并补尾斜杠，避免拼接出 LocalMods\XsCoreStatusThrottle_diag.log
+-- 统一成正斜杠并补尾斜杠，避免拼接出 LocalMods\LAPAStatusThrottle_diag.log
 MOD_PATH = MOD_PATH:gsub("\\", "/")
 if MOD_PATH ~= "" and MOD_PATH:sub(-1) ~= "/" then MOD_PATH = MOD_PATH .. "/" end
 
@@ -84,20 +84,20 @@ local function SectionOurMods()
     local pf = Safe(function() return PerformanceFix ~= nil end, false)
     W(Fmt("  Performance Fix          : %s", pf and "已加载" or "未加载"))
 
-    local xp = Safe(function() return XsPerf ~= nil end, false)
-    W(Fmt("  XsPerf（战斗感知）        : %s", xp and "已加载" or "未加载"))
+    local xp = Safe(function() return LAPAPerf ~= nil end, false)
+    W(Fmt("  LAPAPerf（战斗感知）        : %s", xp and "已加载" or "未加载"))
     if xp then
-        local mode = Safe(function() return XsPerf.Mode end, nil)
-        local radius = Safe(function() return XsPerf.CFG and XsPerf.CFG.CombatRadius end, nil)
+        local mode = Safe(function() return LAPAPerf.Mode end, nil)
+        local radius = Safe(function() return LAPAPerf.CFG and LAPAPerf.CFG.CombatRadius end, nil)
         if mode then W("      模式                    : " .. tostring(mode)) end
         if radius then W("      战区半径                : " .. tostring(radius)) end
     end
 
-    local xl = Safe(function() return XsLight ~= nil end, false)
-    W(Fmt("  XsLight（光照感知）        : %s", xl and "已加载" or "未加载"))
+    local xl = Safe(function() return LAPALight ~= nil end, false)
+    W(Fmt("  LAPALight（光照感知）        : %s", xl and "已加载" or "未加载"))
     if xl then
-        local mf = Safe(function() return XsLight.CFG and XsLight.CFG.MinFactor end, nil)
-        local ub = Safe(function() return XsLight.CFG and XsLight.CFG.UnlimitedBase end, nil)
+        local mf = Safe(function() return LAPALight.CFG and LAPALight.CFG.MinFactor end, nil)
+        local ub = Safe(function() return LAPALight.CFG and LAPALight.CFG.UnlimitedBase end, nil)
         if mf then W(Fmt("      全黑系数                : %.2f", mf)) end
         if ub then W("      本地生物基数            : " .. tostring(ub)) end
     end
@@ -120,8 +120,8 @@ local function SectionOurMods()
         if base then
             local bs = base:sub(-1)
             if bs ~= "/" and bs ~= "\\" then base = base .. "/" end
-            candidates[#candidates + 1] = base .. "LocalMods/XsCore/" .. fileName
-            candidates[#candidates + 1] = base .. "LocalMods\\XsCore\\" .. fileName
+            candidates[#candidates + 1] = base .. "LocalMods/LAPA 性能优化/" .. fileName
+            candidates[#candidates + 1] = base .. "LocalMods\\LAPA 性能优化\\" .. fileName
         end
 
         for _, path in ipairs(candidates) do
@@ -151,7 +151,7 @@ local function SectionOurMods()
         local stat  = LastLine(stLog, "统计 |")
         local probe = LastLine(stLog, "探针 |")
         local fps   = LastLine(stLog, "帧率 |")
-        W("  XsStatusThrottle : " .. (stat or "尚未产生统计（开局不足 30 秒）"))
+        W("  LAPA-StatusThrottle : " .. (stat or "尚未产生统计（开局不足 30 秒）"))
         if fps   then W("  帧率             : " .. fps) end
         if probe then W("  范围遍历探针     : " .. probe) end
     else
@@ -161,7 +161,7 @@ local function SectionOurMods()
     local alLog = ReadDiag("AILod_diag.log")
     if alLog then
         local loaded = LastLine(alLog, "OnLoadCompleted")
-        W("  XsAILod          : " .. (loaded or "无 OnLoadCompleted 记录"))
+        W("  LAPA-AILod          : " .. (loaded or "无 OnLoadCompleted 记录"))
     else
         W("  AILod_diag.log   : 读不到")
     end
@@ -354,7 +354,7 @@ Game.AddCommand("cl_report", "生成诊断报告到 cl_report.txt", function()
 
     W("##############################################################")
     W("#  Barotrauma 诊断报告")
-    W("#  由 XsCore 的 cl_report 生成")
+    W("#  由 LAPA 的 cl_report 生成")
     W("##############################################################")
     WL()
 
@@ -372,7 +372,7 @@ Game.AddCommand("cl_report", "生成诊断报告到 cl_report.txt", function()
     local content = table.concat(lines, "\n")
 
     -- 候选路径：模组目录优先（LuaCs 沙箱允许写模组目录，其它位置多半被拦）
-    local modTxt = (MOD_PATH ~= "" and MOD_PATH or "LocalMods/XsCore/") .. "cl_report.txt"
+    local modTxt = (MOD_PATH ~= "" and MOD_PATH or "LocalMods/LAPA 性能优化/") .. "cl_report.txt"
     local paths = {
         -- 1. 模组目录（沙箱内，必成）
         modTxt,
@@ -426,7 +426,7 @@ Game.AddCommand("cl_fps", "显示最近记录的帧率（读自诊断日志，�
 
     if not log then
         print("[cl_fps] 读不到 StatusThrottle_diag.log")
-        print("  请确认 XsStatusThrottle 已加载（控制台搜 [XsStatusThrottle] 已加载）")
+        print("  请确认 LAPA-StatusThrottle 已加载（控制台搜 [LAPA-StatusThrottle] 已加载）")
         return
     end
 

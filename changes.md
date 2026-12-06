@@ -1,4 +1,4 @@
-# XsCore 更新日志
+# LAPA 更新日志
 
 ## 1.4.1
 
@@ -88,8 +88,8 @@
 启动日志会打出身份：
 
 ```
-[XsAILod] 已加载 | ... | 多人·权威（主机，AI 降频生效）
-[XsStatusThrottle] 身份 | 多人·客户端（状态效果节流已跳过）
+[LAPA-AILod] 已加载 | ... | 多人·权威（主机，AI 降频生效）
+[LAPA-StatusThrottle] 身份 | 多人·客户端（状态效果节流已跳过）
 ```
 
 ### 关于 `GameMain.Server` 的一个坑
@@ -243,7 +243,7 @@ if (Math.Abs(vx) > 0.15f || Math.Abs(vy) > 0.15f) return true;   // 移动中放
 |---|---|
 | 原版 | 10 FPS |
 | PE（PerformanceEnhancement） | 90 FPS |
-| **XsCore** | **150 FPS** |
+| **LAPA** | **150 FPS** |
 
 PE 靠的是全局一刀切（`clientCharacterUpdateLimit=15`，超出完全不更新，位置会跳），
 我们是按距离分层 + 精准缓存，不牺牲正确性。
@@ -345,7 +345,7 @@ string msg = "..." + Environment.get_StackTrace();   // 0.1~1ms/次
 | **1**（默认） | 卡顿帧 + 归因 + 事件 + 30 秒摘要 | 正常游玩，报问题时能用 |
 | **2** | 上述全部 + 帧分解 / 类型TOP / 引擎内部分解 / 物品清册 | 排查专用，日志量明显增加 |
 
-在「XsCore · 排查」面板里勾选「详细诊断日志」即为等级 2。
+在「LAPA · 排查」面板里勾选「详细诊断日志」即为等级 2。
 
 **引擎性能快照**
 
@@ -363,10 +363,10 @@ string msg = "..." + Environment.get_StackTrace();   // 0.1~1ms/次
 
 **独立排查面板**
 
-原来「XsCore · 高级」里的控件太多，总高度超过容器 0.85 上限会导致控件重叠、点不动。已拆成两个面板：
+原来「LAPA · 高级」里的控件太多，总高度超过容器 0.85 上限会导致控件重叠、点不动。已拆成两个面板：
 
-- **XsCore · 高级**（0.63）：目标重算间隔、物品表缓存 TTL、两个豁免开关
-- **XsCore · 排查**（0.39）：物品更新分帧、模组级归因、详细诊断
+- **LAPA · 高级**（0.63）：目标重算间隔、物品表缓存 TTL、两个豁免开关
+- **LAPA · 排查**（0.39）：物品更新分帧、模组级归因、详细诊断
 
 ### 变化
 
@@ -418,7 +418,7 @@ string msg = "..." + Environment.get_StackTrace();   // 0.1~1ms/次
 日志里会打印：
 
 ```
-[XsStatusThrottle] 配置已重载 | 模式=中等(1) | 阈值=0.50s | 节流=1.00s
+[LAPA-StatusThrottle] 配置已重载 | 模式=中等(1) | 阈值=0.50s | 节流=1.00s
 ```
 
 **`Item.Update` 时间片分散（实验性）**
@@ -450,7 +450,7 @@ itemSpread=0        # 0=关闭  2/4/8/16=桶数
 ### 修复
 
 - `PvPMode` 在 1.15 是 `internal`，直接 `is PvPMode` 会触发 CS0122，改用类型名判断
-- `cl_report` 的 `MOD_PATH` 缺尾斜杠，拼接出 `LocalMods/XsCoreStatusThrottle_diag.log` 导致读不到日志
+- `cl_report` 的 `MOD_PATH` 缺尾斜杠，拼接出 `LocalMods/LAPAStatusThrottle_diag.log` 导致读不到日志
 - `cl_report` 写文件四个路径全在沙箱外，改成模组目录优先
 - `cl_ailod.lua` 的 `SaveCfg` 只遍历 `defaults` 里的字段，会冲掉未知配置项，改成保留未知字段
 - `verify-compile.ps1` 的 `$repoRoot` 少跳一层目录，一直在输出「仓库里没有含 CSharp 目录的模组包」然后跳过、从没真跑过编译
@@ -473,7 +473,7 @@ Barotrauma 是单线程重负载，帧率主要看 CPU 单核性能。
 
 ## 1.1.1
 
-清理冗余。移除 `XsBtFix` 附属包，`XsCore` 成为唯一包。
+清理冗余。移除 `XsBtFix` 附属包，`LAPA` 成为唯一包。
 
 ### 移除
 
@@ -489,11 +489,11 @@ Barotrauma 是单线程重负载，帧率主要看 CPU 单核性能。
 
 `StatusThrottlePlugin` 从 1.0.0 起就在代码层拦**所有**内容包的 `type="Always"` 且 `interval<=0` 效果，BT 更新也不受影响。XsBtFix 从设计上就是重复劳动。
 
-**下载选择也随之简化**：Release 页面现在只有一个 zip（`XsCore-v*.zip`），不再有「该下哪个」的困惑。
+**下载选择也随之简化**：Release 页面现在只有一个 zip（`LAPA-v*.zip`），不再有「该下哪个」的困惑。
 
 **废弃文件 `TargetThrottlePlugin.cs`**
 
-666 B 的空壳，只打两行 `[XsTargetThrottle] 已加载（最简版，无 patch）` 日志，没有任何 patch 逻辑。功能早就合并进 `AILodPlugin.cs`，这个文件是验证 LuaCs 能否加载新增 `.cs` 时的残留。留着的唯一后果是让用户看日志时困惑。
+666 B 的空壳，只打两行 `[LAPA-TargetThrottle] 已加载（最简版，无 patch）` 日志，没有任何 patch 逻辑。功能早就合并进 `AILodPlugin.cs`，这个文件是验证 LuaCs 能否加载新增 `.cs` 时的残留。留着的唯一后果是让用户看日志时困惑。
 
 ### 版本
 
@@ -525,12 +525,12 @@ Barotrauma 是单线程重负载，帧率主要看 CPU 单核性能。
 ### 修复
 
 - `Character.TeamID` 在 1.15 是 `CharacterTeamType` 枚举，不是 `byte`。写 `byte team = pc.TeamID` 会导致 CS0266 编译错误，进而**整个 C# 包作废**。
-- 配置文件路径从游戏根目录改到模组目录（`LocalMods/XsCore/AILod.cfg`）——LuaCs 的 `File.*` 只能写模组目录。
+- 配置文件路径从游戏根目录改到模组目录（`LocalMods/LAPA/AILod.cfg`）——LuaCs 的 `File.*` 只能写模组目录。
 - C# 侧用 `TryGetPackageForPlugin<AILodPlugin>() → pkg.Dir` 拿同一个路径。
 
 ### 改进
 
-- AILod 新增 GUI 面板（`XsCore · AI LOD`），滑块 + 输入框 + 范围建议
+- AILod 新增 GUI 面板（`LAPA · AI LOD`），滑块 + 输入框 + 范围建议
 - 新增 `AILod_diag.log`：启动时记录 PatchAll 每一步，绕过控制台无法搜索的限制
 - `xsperffix.lua` 的 `TrackFrame` 改用环形缓冲，去掉每帧 `table.remove(t, 1)` 的 O(n) 搬运（每秒省 35,940 次）
 - 建议值调整：远场 6000~8000 → 1500~3000（实测 1500 就有 93% 跳过率）

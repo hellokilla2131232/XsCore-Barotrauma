@@ -2,7 +2,7 @@
 -- easysettings —— 简易 GUI 设置面板库
 --
 -- 源自 Performance Fix 模组（Workshop 2701251094）的 Lua/easysettings.lua
--- 原样复用，用于给 XsCore 的优化模块提供可调参数界面。
+-- 原样复用，用于给 LAPA 的优化模块提供可调参数界面。
 --
 -- 提供：
 --   AddMenu(name, onOpen)          注册一个菜单项（出现在 ESC 暂停菜单）

@@ -1,6 +1,6 @@
 ﻿<#
 .SYNOPSIS
-    升版本号：更新 VERSION、XsCore/filelist.xml 的 modversion、Lua 里的 MOD_VERSION。
+    升版本号：更新 VERSION、LAPA/filelist.xml 的 modversion、Lua 里的 MOD_VERSION。
 
 .DESCRIPTION
     ★ name 故意保持「XsCore 性能优化」不带版本号。曾经试过写进 name（因为游戏 UI
@@ -24,7 +24,7 @@ param(
 $ErrorActionPreference = 'Stop'
 $repoRoot = Resolve-Path (Join-Path $PSScriptRoot '..\..')
 $versionFile = Join-Path $repoRoot 'VERSION'
-$filelist = Join-Path $repoRoot 'XsCore\filelist.xml'
+$filelist = Join-Path $repoRoot 'LAPA\filelist.xml'
 $utf8Bom = [System.Text.UTF8Encoding]::new($true)
 
 if ($NewVersion -notmatch '^\d+\.\d+\.\d+(-[A-Za-z0-9.]+)?$') {
@@ -48,7 +48,7 @@ $txt = $txt -replace "`r?`n", "`r`n"
 [System.IO.File]::WriteAllText($filelist, $txt, $utf8Bom)
 Write-Host "  modversion: $NewVersion（name 保持不变）"
 # 3) Lua 面板标题里的版本号（XsCore v1.3.0 · AI LOD 设置）
-$luaFile = Join-Path $repoRoot 'XsCore\Lua\Autorun\cl_ailod.lua'
+$luaFile = Join-Path $repoRoot 'LAPA\Lua\Autorun\cl_ailod.lua'
 if (Test-Path $luaFile) {
     $luaTxt = [System.IO.File]::ReadAllText($luaFile, [System.Text.Encoding]::UTF8)
     $luaTxt = $luaTxt -replace 'local MOD_VERSION = "[^"]*"', ('local MOD_VERSION = "' + $NewVersion + '"')

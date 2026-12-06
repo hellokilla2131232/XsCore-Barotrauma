@@ -6,7 +6,7 @@ using Barotrauma;
 using Barotrauma.LuaCs;
 using HarmonyLib;
 
-namespace XsCore
+namespace LAPA
 {
     /// <summary>
     /// Submarine.GetItems 缓存
@@ -43,7 +43,7 @@ namespace XsCore
             {
                 if (string.IsNullOrEmpty(_cfgPath))
                 {
-                    // 跟随 mod 目录：本插件在 LocalMods\XsCore\CSharp\Client\
+                    // 跟随 mod 目录：本插件在 LocalMods\LAPA\CSharp\Client\
                     string baseDir = AppDomain.CurrentDomain.BaseDirectory;
                     string cand = null;
                     // LuaCs 会用 mod 目录当基准，逐个候选试
@@ -94,7 +94,7 @@ namespace XsCore
             }
             catch (Exception ex)
             {
-                LuaCsLogger.LogError("[XsGetItemsCache] 读配置失败: " + ex.Message);
+                LuaCsLogger.LogError("[LAPA-GetItemsCache] 读配置失败: " + ex.Message);
             }
         }
 
@@ -121,20 +121,20 @@ namespace XsCore
 
         public void Initialize()
         {
-            _harmony = new Harmony("xs.getitems.cache");
+            _harmony = new Harmony("lapa.getitems.cache");
             _harmony.PatchAll(typeof(GetItemsCachePlugin).Assembly);
 
             LoadConfig();
 
             LuaCsLogger.Log(
-                $"[XsGetItemsCache] 初始化 | TTL={CacheTTL:F2}s | 启用={_enabled} | " +
+                $"[LAPA-GetItemsCache] 初始化 | TTL={CacheTTL:F2}s | 启用={_enabled} | " +
                 "缓存 Submarine.GetItems，所有 AI 共享");
         }
 
         public void OnLoadCompleted()
         {
             LoadConfig();
-            LuaCsLogger.Log($"[XsGetItemsCache] 已加载 | TTL={CacheTTL:F2}s | 启用={_enabled}");
+            LuaCsLogger.Log($"[LAPA-GetItemsCache] 已加载 | TTL={CacheTTL:F2}s | 启用={_enabled}");
         }
 
         public void PreInitPatching() { }
@@ -143,7 +143,7 @@ namespace XsCore
         {
             try { _harmony?.UnpatchSelf(); } catch { }
             Cache.Clear();
-            LuaCsLogger.Log($"[XsGetItemsCache] 已卸载 | 命中={_hits} 未命中={_misses}");
+            LuaCsLogger.Log($"[LAPA-GetItemsCache] 已卸载 | 命中={_hits} 未命中={_misses}");
         }
 
         // ── 命中/未命中记录（顺带做统计与清理）──
@@ -191,7 +191,7 @@ namespace XsCore
                 if (total <= 0) return;
 
                 LuaCsLogger.Log(
-                    $"[XsGetItemsCache] 命中 {_hits}/{total} " +
+                    $"[LAPA-GetItemsCache] 命中 {_hits}/{total} " +
                     $"({_hits * 100.0 / total:F1}%) | 缓存条目 {Cache.Count}");
             }
         }

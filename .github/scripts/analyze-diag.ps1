@@ -2,7 +2,7 @@
 #   用法： powershell -NoProfile -ExecutionPolicy Bypass -File .github\scripts\analyze-diag.ps1
 #          可选 -Path <日志文件>  默认读内测版的 StatusThrottle_diag.log
 param(
-    [string]$Path = "E:\SteamLibrary\steamapps\common\Barotrauma\LocalMods\XsCore\StatusThrottle_diag.log"
+    [string]$Path = "E:\SteamLibrary\steamapps\common\Barotrauma\LocalMods\LAPA\StatusThrottle_diag.log"
 )
 
 if (-not (Test-Path $Path)) {

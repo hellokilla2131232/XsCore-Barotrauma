@@ -302,7 +302,7 @@ foreach ($modName in $modNames) {
 if ($modNames.Count -gt 1) {
     $bundle = [System.Collections.Generic.List[hashtable]]::new()
     foreach ($modName in $modNames) { foreach ($e in Get-ModEntries $modName) { $bundle.Add($e) } }
-    $bundleName = "XsCore-Barotrauma-$VersionTag.zip"
+    $bundleName = "LAPA-Barotrauma-$VersionTag.zip"
     New-PluginZipArchive -ZipPath (Join-Path $OutputDir $bundleName) `
         -Entries $bundle -RequiredPrefix "LocalMods/"
     $assets.Add($bundleName)

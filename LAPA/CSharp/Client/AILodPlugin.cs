@@ -12,7 +12,7 @@ using Microsoft.Xna.Framework;
 
 using Barotrauma;
 
-namespace XsAILod
+namespace LAPA.AILod
 {
     /// <summary>
     /// AI 距离分级调度（不砍人数，按需更新）
@@ -36,7 +36,7 @@ namespace XsAILod
     /// </summary>
     public class AILodPlugin : IAssemblyPlugin
     {
-        public readonly string Name = "XsAILod";
+        public readonly string Name = "LAPA-AILod";
         private static Harmony _harmony;
 
         private static bool _enabled = true;
@@ -201,7 +201,7 @@ namespace XsAILod
         private static int _patched;
         private static float _nextStatsLog = 0f;   // 统计日志节流
 
-        // ---------- 战斗感知（与 XsPerf 语义一致）----------
+        // ---------- 战斗感知（与 LAPAPerf 语义一致）----------
         // 判定依据：我方队伍（同 TeamID）的总血量是否下降 —— 不判断敌我，不依赖 mod 阵营配置。
         // 战斗中远场半径自动缩到 CombatFarScale 倍，避免「队友在旁边打，远处 AI 还在降频」。
         private const float CombatFarScale = 0.25f;      // 战斗中远场缩到 25%
@@ -233,7 +233,7 @@ namespace XsAILod
 
         public void Initialize()
         {
-            LuaCsLogger.Log("[XsAILod] Initialize 被调用");
+            LuaCsLogger.Log("[LAPA-AILod] Initialize 被调用");
 
             // 清空上一次的诊断日志
             try
@@ -241,12 +241,12 @@ namespace XsAILod
                 string dir0 = Path.GetDirectoryName(ConfigPath);
                 if (string.IsNullOrEmpty(dir0)) dir0 = ".";
                 File.WriteAllText(Path.Combine(dir0, "AILod_diag.log"),
-                    $"=== XsCore 启动 {DateTime.Now:yyyy-MM-dd HH:mm:ss} ===\n",
+                    $"=== LAPA 启动 {DateTime.Now:yyyy-MM-dd HH:mm:ss} ===\n",
                     new UTF8Encoding(false));
             }
             catch { }
             Diag("Initialize 完成");
-            _harmony = new Harmony("xs.ailod");
+            _harmony = new Harmony("lapa.ailod");
         }
 
         public void Dispose()
@@ -266,7 +266,7 @@ namespace XsAILod
             PatchAll();
             Diag($"OnLoadCompleted 结束 | patch Update={_patched} | patch UpdateTargets={_targetPatched}");
             LuaCsLogger.Log(string.Format(
-                "[XsAILod] 已加载 | 远场 {0:F0}px | 闲置 AI 降频至 {1:F2}s | 已 patch {2} 个 Update 重载 | {3}",
+                "[LAPA-AILod] 已加载 | 远场 {0:F0}px | 闲置 AI 降频至 {1:F2}s | 已 patch {2} 个 Update 重载 | {3}",
                 _farRadius, _idleInterval, _patched, DescribeRole()));
         }
 
@@ -339,7 +339,7 @@ namespace XsAILod
                 // 之前写的是 farRadius=6000 且只有 4 个键 —— 玩家装完 mod 生成的配置
                 // 会让 AI 几乎不降频（6000px 外才触发），等于这个功能形同虚设。
                 string content =
-                    "# XsAILod 配置文件\n" +
+                    "# LAPA 配置文件\n" +
                     "# 改完保存，游戏内 5 秒内自动重载，不用重启\n" +
                     "#\n" +
                     "# ===== AI 降频 =====\n" +
@@ -398,11 +398,11 @@ namespace XsAILod
                 File.WriteAllText(path, content, new UTF8Encoding(false));
                 _lastConfigWrite = File.GetLastWriteTimeUtc(path);
 
-                LuaCsLogger.Log($"[XsAILod] 已创建默认配置: {path}");
+                LuaCsLogger.Log($"[LAPA-AILod] 已创建默认配置: {path}");
             }
             catch (Exception e)
             {
-                LuaCsLogger.LogError("[XsAILod] 创建默认配置失败: " + e.Message);
+                LuaCsLogger.LogError("[LAPA-AILod] 创建默认配置失败: " + e.Message);
             }
         }
 
@@ -468,14 +468,14 @@ namespace XsAILod
                 {
                     _next.Clear();  // 参数变了，清空计时表让新值立刻生效
                     LuaCsLogger.Log(
-                        $"[XsAILod] 配置已重载 | enabled={_enabled} | " +
+                        $"[LAPA-AILod] 配置已重载 | enabled={_enabled} | " +
                         $"farRadius={_farRadius:F0} | idleInterval={_idleInterval:F2}s | " +
                         $"combatAuto={_combatAuto}");
                 }
             }
             catch (Exception e)
             {
-                LuaCsLogger.LogError("[XsAILod] 配置文件读取失败: " + e.Message);
+                LuaCsLogger.LogError("[LAPA-AILod] 配置文件读取失败: " + e.Message);
             }
         }
 
@@ -545,20 +545,20 @@ namespace XsAILod
                         }
                         catch (Exception te)
                         {
-                            LuaCsLogger.LogError("[XsAILod] patch UpdateTargets 单次失败: " + te.Message);
+                            LuaCsLogger.LogError("[LAPA-AILod] patch UpdateTargets 单次失败: " + te.Message);
                         }
                     }
                     LuaCsLogger.Log(
-                        $"[XsTargetThrottle] UpdateTargets 已挂载 | 每 {_targetInterval} 帧算一次 | patch {_targetPatched} 个");
+                        $"[LAPA-TargetThrottle] UpdateTargets 已挂载 | 每 {_targetInterval} 帧算一次 | patch {_targetPatched} 个");
                 }
                 catch (Exception e2)
                 {
-                    LuaCsLogger.LogError("[XsAILod] patch UpdateTargets 失败: " + e2.Message);
+                    LuaCsLogger.LogError("[LAPA-AILod] patch UpdateTargets 失败: " + e2.Message);
                 }
             }
             catch (Exception e)
             {
-                LuaCsLogger.LogError("[XsAILod] PatchAll 失败: " + e.Message);
+                LuaCsLogger.LogError("[LAPA-AILod] PatchAll 失败: " + e.Message);
             }
         }
 
@@ -583,7 +583,7 @@ namespace XsAILod
                     if (total > 0)
                     {
                         LuaCsLogger.Log(
-                            $"[XsTargetThrottle] 统计 | 跳过 {_targetSkipped} | 通过 {_targetPassed} | " +
+                            $"[LAPA-TargetThrottle] 统计 | 跳过 {_targetSkipped} | 通过 {_targetPassed} | " +
                             $"跳过率 {(_targetSkipped * 100.0 / total):F1}% | 受伤唤醒 {_targetWake} | " +
                             $"间隔 {_targetInterval} 帧 | 最大重算间隔 {_targetMaxGap * 1000f:F0}ms | 计时表 {_targetFrames.Count} 个");
                     }
@@ -776,7 +776,7 @@ namespace XsAILod
                 if (_inCombat != wasIn)
                 {
                     LuaCsLogger.Log(
-                        $"[XsAILod] 战斗状态 {(_inCombat ? "开始" : "结束")} | " +
+                        $"[LAPA-AILod] 战斗状态 {(_inCombat ? "开始" : "结束")} | " +
                         $"远场 {(_inCombat ? _farRadius * CombatFarScale : _farRadius):F0}px | t={now:F0}s");
                 }
             }
@@ -847,7 +847,7 @@ namespace XsAILod
 
                 // 无条件打印漏斗（哪怕全 0，也能看出 patch 到底有没有在跑）
                 DiagAndLog(
-                    $"[XsAILod] 漏斗 | Prefix命中 {_prefixHits} → 进入 {_entered} → 非玩家 {_notPlayer} → " +
+                    $"[LAPA-AILod] 漏斗 | Prefix命中 {_prefixHits} → 进入 {_entered} → 非玩家 {_notPlayer} → " +
                     $"活着 {_alive} → 有AI {_hasAI} → 非加压 {_pressureOk} → " +
                     $"操作中[排除] {_operatingOk} → Idle {_idleOk} → " +
                     $"静止 {_speedOk} → 远距 {_distOk}");
@@ -856,20 +856,20 @@ namespace XsAILod
                 if (totalCalls > 0)
                 {
                     DiagAndLog(
-                        $"[XsAILod] 结果 | 跳过 {_skipped} | 通过 {_passed} | " +
+                        $"[LAPA-AILod] 结果 | 跳过 {_skipped} | 通过 {_passed} | " +
                         $"跳过率 {(_skipped * 100.0 / totalCalls):F1}% | " +
                         $"受伤唤醒 {_damagedWake} | 计时表 {_next.Count} 个 | " +
                         $"战斗={(_inCombat ? "是" : "否")} | 远场={(_inCombat ? _farRadius * CombatFarScale : _farRadius):F0}px | " +
                         $"间隔={(GameMain.IsMultiplayer ? Math.Min(_idleInterval, MultiplayerIdleIntervalCap) : _idleInterval):F2}s | " +
                         $"已patch {_patched} 个 | 视野保护 {_viewOk}");
                     DiagAndLog(
-                        $"[XsAILod] 滞回 | 切换 {_lodFlips} 次（其中移动退出 {_moveExit}） | 降频中 {_isLod.Count} 个 | " +
+                        $"[LAPA-AILod] 滞回 | 切换 {_lodFlips} 次（其中移动退出 {_moveExit}） | 降频中 {_isLod.Count} 个 | " +
                         $"进入阈值={(_inCombat ? _farRadius * CombatFarScale : _farRadius):F0}px " +
                         $"退出阈值={(_inCombat ? _farRadius * CombatFarScale : _farRadius) * LodExitRatio:F0}px");
                 }
                 else
                 {
-                    DiagAndLog("[XsAILod] 结果 | 还没有 AI 走到降频判定（看漏斗断在哪一步）");
+                    DiagAndLog("[LAPA-AILod] 结果 | 还没有 AI 走到降频判定（看漏斗断在哪一步）");
                 }
             }
             catch { }
@@ -915,7 +915,7 @@ namespace XsAILod
             {
                 if (_entered == 0)
                 {
-                    DiagAndLog("[XsAILod] Prefix 首次被调用 —— Harmony patch 已生效");
+                    DiagAndLog("[LAPA-AILod] Prefix 首次被调用 —— Harmony patch 已生效");
                 }
                 _entered++;
 
@@ -1122,19 +1122,19 @@ namespace XsAILod
         public static long GetSkipped() { return _skipped; }
         public static long GetPassed() { return _passed; }
 
-        public static void SetEnabled(bool v) { _enabled = v; LuaCsLogger.Log("[XsAILod] enabled=" + v); }
+        public static void SetEnabled(bool v) { _enabled = v; LuaCsLogger.Log("[LAPA-AILod] enabled=" + v); }
         public static void SetFarRadius(float r)
         {
             if (r < 100f) r = 100f;
             if (r > 100000f) r = 100000f;
             _farRadius = r;
-            LuaCsLogger.Log("[XsAILod] farRadius=" + r.ToString("F0"));
+            LuaCsLogger.Log("[LAPA-AILod] farRadius=" + r.ToString("F0"));
         }
         public static void SetIdleInterval(float s)
         {
             if (s < 0.05f) s = 0.05f;
             _idleInterval = s;
-            LuaCsLogger.Log("[XsAILod] idleInterval=" + s.ToString("F2"));
+            LuaCsLogger.Log("[LAPA-AILod] idleInterval=" + s.ToString("F2"));
         }
         public static string Stats()
         {

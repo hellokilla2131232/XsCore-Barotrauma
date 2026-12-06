@@ -12,7 +12,7 @@ using Barotrauma;
 
 using Microsoft.Xna.Framework;
 
-namespace XsStatusThrottle
+namespace LAPA.StatusThrottle
 {
     /// <summary>
     /// 通用状态效果节流器（C# 层）
@@ -347,7 +347,7 @@ namespace XsStatusThrottle
 
         public void Initialize()
         {
-            _harmony = new Harmony("xs.statusthrottle");
+            _harmony = new Harmony("lapa.statusthrottle");
             ProbeFields();
         }
 
@@ -371,12 +371,12 @@ namespace XsStatusThrottle
             PatchPerfTrace();
             PatchModAttrib();
             LuaCsLogger.Log(string.Format(
-                "[XsStatusThrottle] 已加载 | interval={0} | type={1} | 已 patch {2} 个 Apply 重载 | 模式={3}({4}) | 长间隔放行阈值 {5:F2}s | 节流 {6:F2}s",
+                "[LAPA-StatusThrottle] 已加载 | interval={0} | type={1} | 已 patch {2} 个 Apply 重载 | 模式={3}({4}) | 长间隔放行阈值 {5:F2}s | 节流 {6:F2}s",
                 _intervalField != null ? _intervalField.Name : "NULL",
                 _typeField != null ? _typeField.Name : (_typeProp != null ? _typeProp.Name + "(属性)" : "NULL"),
                 _patchedCount, ModeName(), _mode, _minRespect, _throttle));
-            LuaCsLogger.Log("[XsStatusThrottle] 身份 | " + DescribeRole());
-            Diag(string.Format("===== XsStatusThrottle 启动 {0} =====", DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss")));
+            LuaCsLogger.Log("[LAPA-StatusThrottle] 身份 | " + DescribeRole());
+            Diag(string.Format("===== LAPA-StatusThrottle 启动 {0} =====", DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss")));
             Diag("身份 | " + DescribeRole());
             Diag(string.Format("OnLoadCompleted | patched={0} | 模式={1}({2}) | minRespect={3:F2}s | throttle={4:F2}s | diag={5}",
                 _patchedCount, ModeName(), _mode, _minRespect, _throttle, _diagPath ?? "(无)"));
@@ -396,7 +396,7 @@ namespace XsStatusThrottle
             }
             catch (Exception e)
             {
-                LuaCsLogger.LogError("[XsStatusThrottle] 解析诊断路径失败: " + e.Message);
+                LuaCsLogger.LogError("[LAPA-StatusThrottle] 解析诊断路径失败: " + e.Message);
             }
         }
 
@@ -1144,11 +1144,11 @@ namespace XsStatusThrottle
 
         private static readonly HashSet<string> _ownPatchIds = new HashSet<string>
         {
-            "xs.statusthrottle", "xs.ailod", "xs.getitems.cache", "xs.targetthrottle",
-            "xs.perftrace.attrib"
+            "lapa.statusthrottle", "lapa.ailod", "lapa.getitems.cache", "lapa.targetthrottle",
+            "lapa.perftrace.attrib"
         };
 
-        private static readonly string[] _perfPatchId = { "xs.perftrace.attrib" };
+        private static readonly string[] _perfPatchId = { "lapa.perftrace.attrib" };
 
         private static void PatchModAttrib()
         {
@@ -1157,7 +1157,7 @@ namespace XsStatusThrottle
 
             try
             {
-                var id = new Harmony("xs.perftrace.attrib");
+                var id = new Harmony("lapa.perftrace.attrib");
                 int count = 0, skipped = 0;
                 var pre = new HarmonyMethod(
                     AccessTools.Method(typeof(StatusThrottlePlugin), nameof(ModAttribPrefix)));
@@ -2716,7 +2716,7 @@ namespace XsStatusThrottle
                         float ttl;
                         if (float.TryParse(val, out ttl))
                         {
-                            try { XsCore.GetItemsCachePlugin.SetTtl(ttl); } catch { }
+                            try { LAPA.GetItemsCachePlugin.SetTtl(ttl); } catch { }
                         }
                     }
                     else if (key.Equals("diag", StringComparison.OrdinalIgnoreCase))
@@ -2735,7 +2735,7 @@ namespace XsStatusThrottle
             }
             catch (Exception e)
             {
-                LuaCsLogger.LogError("[XsStatusThrottle] 读配置失败: " + e.Message);
+                LuaCsLogger.LogError("[LAPA-StatusThrottle] 读配置失败: " + e.Message);
             }
         }
 
@@ -2758,7 +2758,7 @@ namespace XsStatusThrottle
                     Diag(string.Format("配置热重载 | 模式 {0}({1}) -> {2}({3})",
                         "?", oldMode, ModeName(), _mode));
                     LuaCsLogger.Log(string.Format(
-                        "[XsStatusThrottle] 配置已重载 | 模式={0}({1}) | 阈值={2:F2}s | 节流={3:F2}s",
+                        "[LAPA-StatusThrottle] 配置已重载 | 模式={0}({1}) | 阈值={2:F2}s | 节流={3:F2}s",
                         ModeName(), _mode, _minRespect, _throttle));
                 }
             }
@@ -2807,7 +2807,7 @@ namespace XsStatusThrottle
             }
             catch (Exception e)
             {
-                LuaCsLogger.LogError("[XsStatusThrottle] 探测字段失败: " + e.Message);
+                LuaCsLogger.LogError("[LAPA-StatusThrottle] 探测字段失败: " + e.Message);
             }
         }
 
@@ -2832,14 +2832,14 @@ namespace XsStatusThrottle
                     catch (Exception e)
                     {
                         LuaCsLogger.LogError(string.Format(
-                            "[XsStatusThrottle] patch Apply 重载失败 ({0}): {1}",
+                            "[LAPA-StatusThrottle] patch Apply 重载失败 ({0}): {1}",
                             m.GetParameters().Length, e.Message));
                     }
                 }
             }
             catch (Exception e)
             {
-                LuaCsLogger.LogError("[XsStatusThrottle] PatchAll 失败: " + e.Message);
+                LuaCsLogger.LogError("[LAPA-StatusThrottle] PatchAll 失败: " + e.Message);
             }
         }
 
@@ -3301,7 +3301,7 @@ namespace XsStatusThrottle
             _applyThrottleSkip = 0;
 
             // 顺带输出调用缓存命中率（CacheExtPlugin 若未启用则内部自动跳过）
-            try { global::XsCore.CacheExtPlugin.Report(); } catch { }
+            try { global::LAPA.CacheExtPlugin.Report(); } catch { }
 
             Diag2("探针 | AddNearbyTargets " + NearbySummary());
             Diag2("探针 | " + AffSummary());
@@ -3424,7 +3424,7 @@ namespace XsStatusThrottle
         public static void SetEnabled(bool value)
         {
             _enabled = value;
-            LuaCsLogger.Log("[XsStatusThrottle] enabled=" + value);
+            LuaCsLogger.Log("[LAPA-StatusThrottle] enabled=" + value);
             Diag("enabled=" + value);
         }
 
@@ -3432,7 +3432,7 @@ namespace XsStatusThrottle
         {
             if (seconds < 0.1f) seconds = 0.1f;
             _throttle = seconds;
-            LuaCsLogger.Log("[XsStatusThrottle] throttle=" + seconds.ToString("F2") + "s");
+            LuaCsLogger.Log("[LAPA-StatusThrottle] throttle=" + seconds.ToString("F2") + "s");
             Diag("throttle=" + seconds.ToString("F2") + "s");
         }
 
@@ -3440,7 +3440,7 @@ namespace XsStatusThrottle
         {
             if (seconds < 0.1f) seconds = 0.1f;
             _minRespect = seconds;
-            LuaCsLogger.Log("[XsStatusThrottle] minRespect=" + seconds.ToString("F2") + "s");
+            LuaCsLogger.Log("[LAPA-StatusThrottle] minRespect=" + seconds.ToString("F2") + "s");
             Diag("minRespect=" + seconds.ToString("F2") + "s");
         }
 
@@ -3453,7 +3453,7 @@ namespace XsStatusThrottle
         public static void SetMode(int mode)
         {
             _mode = Math.Max(0, Math.Min(2, mode));
-            LuaCsLogger.Log("[XsStatusThrottle] mode=" + _mode + " (" + ModeName() + ")");
+            LuaCsLogger.Log("[LAPA-StatusThrottle] mode=" + _mode + " (" + ModeName() + ")");
             Diag("mode=" + _mode + " (" + ModeName() + ")");
         }
 

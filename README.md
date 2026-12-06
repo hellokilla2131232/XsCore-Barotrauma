@@ -1,15 +1,15 @@
-# XsCore 性能优化 for Barotrauma
+# LAPA 性能优化 for Barotrauma
 
-[![下载最新版](https://img.shields.io/badge/%E4%B8%8B%E8%BD%BD-%E6%9C%80%E6%96%B0%E7%89%88-brightgreen?style=for-the-badge)](https://github.com/hellokilla2131232/XsCore-Barotrauma/releases/latest)
-[![Barotrauma](https://img.shields.io/badge/Barotrauma-1.15.33.2-blue)](https://github.com/hellokilla2131232/XsCore-Barotrauma)
+[![下载最新版](https://img.shields.io/badge/%E4%B8%8B%E8%BD%BD-%E6%9C%80%E6%96%B0%E7%89%88-brightgreen?style=for-the-badge)](https://github.com/hellokilla2131232/LAPA-Barotrauma/releases/latest)
+[![Barotrauma](https://img.shields.io/badge/Barotrauma-1.15.33.2-blue)](https://github.com/hellokilla2131232/LAPA-Barotrauma)
 [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
-[![Release](https://img.shields.io/github/v/release/hellokilla2131232/XsCore-Barotrauma)](https://github.com/hellokilla2131232/XsCore-Barotrauma/releases)
+[![Release](https://img.shields.io/github/v/release/hellokilla2131232/LAPA-Barotrauma)](https://github.com/hellokilla2131232/LAPA-Barotrauma/releases)
 
 > 面向《潜渊症》的纯优化模组，专门解决「AI 交战时卡顿」。
 > 模组版本：**1.3.0** ｜ 适配游戏：**1.15.33.2**
 > 唯一前提：**LuaCs 的 C# 脚本开关必须打开**
 
-**下载地址**：<https://github.com/hellokilla2131232/XsCore-Barotrauma/releases/latest>
+**下载地址**：<https://github.com/hellokilla2131232/LAPA-Barotrauma/releases/latest>
 
 English guide: see [README.en.md](README.en.md)
 
@@ -27,23 +27,23 @@ English guide: see [README.en.md](README.en.md)
 
 ## 更新日志
 
-完整变更记录见 [changes.md](changes.md)。最新发布在 [Releases](https://github.com/hellokilla2131232/XsCore-Barotrauma/releases) 页面。
+完整变更记录见 [changes.md](changes.md)。最新发布在 [Releases](https://github.com/hellokilla2131232/LAPA-Barotrauma/releases) 页面。
 
 ## 安装
 
 ### 1. 下载并放置
 
-从 [Releases](https://github.com/hellokilla2131232/XsCore-Barotrauma/releases/latest) 下载 **`XsCore-v*.zip`**，解压到游戏根目录，得到：
+从 [Releases](https://github.com/hellokilla2131232/LAPA-Barotrauma/releases/latest) 下载 **`LAPA-v*.zip`**，解压到游戏根目录，得到：
 
 ```
-Barotrauma/LocalMods/XsCore/          三个 C# 插件 + 五个 Lua
+Barotrauma/LocalMods/LAPA/          三个 C# 插件 + 五个 Lua
 ```
 
 **Release 页面里该下哪个**：
 
 | 文件 | 是什么 | 要不要下 |
 |---|---|---|
-| **`XsCore-v*.zip`** | 模组本体 | **下这个，唯一要下的** |
+| **`LAPA-v*.zip`** | 模组本体 | **下这个，唯一要下的** |
 | `SHA256SUMS.txt` | 三个产物的校验值 | 可选，想验证下载完整就下 |
 | `Source code (zip / tar.gz)` | GitHub 自动生成的仓库源码 | **不要下**，不是可用的模组包 |
 | `Release attestation (json)` | GitHub 自动生成的构建溯源 | 不要下 |
@@ -52,7 +52,7 @@ Barotrauma/LocalMods/XsCore/          三个 C# 插件 + 五个 Lua
 
 ### 2. 在游戏里启用
 
-`设置` → `模组` → 勾选 **XsCore 性能优化**。
+`设置` → `模组` → 勾选 **LAPA 性能优化**。
 
 ### 3. 确认 C# 开关
 
@@ -83,7 +83,7 @@ C# 开关关掉的话，三个插件不会编译，剩下的只有 Lua 那部分
 
 ## 两档节流模式
 
-状态效果节流有两档，在 `ESC → 设置 → 模组` 下的 **XsCore · AI LOD** 里选，也可以直接改 `AILod.cfg`：
+状态效果节流有两档，在 `ESC → 设置 → 模组` 下的 **LAPA · AI LOD** 里选，也可以直接改 `AILod.cfg`：
 
 | 档位 | `statusMode` | 拦什么 | 拦截率 | 兼容性 |
 |---|---|---|---|---|
@@ -104,8 +104,8 @@ C# 开关关掉的话，三个插件不会编译，剩下的只有 Lua 那部分
 
 ## 完整配置项
 
-配置文件：`LocalMods\XsCore 性能优化\AILod.cfg`（首次启动自动生成）
-也可以用面板改（ESC → 设置 → 模组 → XsCore · AI LOD / XsCore · 高级）
+配置文件：`LocalMods\LAPA 性能优化\AILod.cfg`（首次启动自动生成）
+也可以用面板改（ESC → 设置 → 模组 → LAPA · AI LOD / LAPA · 高级）
 
 ### AI 降频
 
@@ -157,7 +157,7 @@ C# 开关关掉的话，三个插件不会编译，剩下的只有 Lua 那部分
 
 ## 包含什么
 
-### XsCore（主包）
+### LAPA（主包）
 
 | 模块 | 层 | 管什么 | 参数 |
 |---|---|---|---|
@@ -169,7 +169,7 @@ C# 开关关掉的话，三个插件不会编译，剩下的只有 Lua 那部分
 | **xsperffix.lua** | Lua | 战斗状态感知 | 参战角色插进优先队列，检出 Performance Fix 自动进兼容模式 |
 | **cl_status.lua** | Lua | 一键体检 | 命令 `cl_status` |
 
-### XsCore 是唯一包
+### LAPA 是唯一包
 
 不装任何附属补丁。Barotraumatic 之类的怪物 mod 漏写 `interval` 的 `type="Always"` 效果，全部由 `StatusThrottlePlugin` 在代码层统一兜住——BT 里有 194 处这样写，覆盖范围远超逐个改 XML 的做法，而且不会因为 mod 更新而失效。
 
@@ -177,7 +177,7 @@ C# 开关关掉的话，三个插件不会编译，剩下的只有 Lua 那部分
 
 **默认不写任何日志文件。** 模组运行时不往你磁盘上记东西，只在游戏控制台留一行初始化信息。
 
-需要排查时才开：**ESC → 设置 → 模组 → XsCore · 高级 → 勾「详细诊断日志」**，或直接改 `AILod.cfg` 的 `diag`。
+需要排查时才开：**ESC → 设置 → 模组 → LAPA · 高级 → 勾「详细诊断日志」**，或直接改 `AILod.cfg` 的 `diag`。
 
 | `diag` | 内容 | 日志量 |
 |---|---|---|
@@ -185,7 +185,7 @@ C# 开关关掉的话，三个插件不会编译，剩下的只有 Lua 那部分
 | `1` | 卡顿帧 + 归因 + 事件 + 30 秒摘要 | 约 18 KB/分钟 |
 | `2` | 上面全部 + 帧分解 / 类型 TOP / 引擎内部分解 / 物品清册 | 约 110 KB/分钟 |
 
-日志位置：`LocalMods\XsCore 性能优化\StatusThrottle_diag.log` 与 `AILod_diag.log`。**上限分别是 2 MB 和 1 MB，超了自动截断重建**，不会写爆磁盘。
+日志位置：`LocalMods\LAPA 性能优化\StatusThrottle_diag.log` 与 `AILod_diag.log`。**上限分别是 2 MB 和 1 MB，超了自动截断重建**，不会写爆磁盘。
 
 报问题时打开 `diag=2`（面板里的「详细诊断日志」就是切到 2），复现一次，把这两个日志发出来。
 
@@ -213,16 +213,16 @@ C# 开关关掉的话，三个插件不会编译，剩下的只有 Lua 那部分
 启动后打开控制台（` 键），这四行都应该在：
 
 ```
-[XsStatusThrottle] 已加载 | interval字段=Interval | type字段=Type(属性) | 已 patch N 个 Apply 重载 | 节流 1.00s
-[XsAILod] 已加载 | 远场 6000px | 闲置 AI 降频至 0.25s | 已 patch N 个 Update 重载
-[XsGetItemsCache] 初始化 | TTL=0.50s | 缓存 Submarine.GetItems，所有 AI 共享
-[XsPerf] 已启用：模式=独立/兼容 | 战区半径=3000
+[LAPA-StatusThrottle] 已加载 | interval字段=Interval | type字段=Type(属性) | 已 patch N 个 Apply 重载 | 节流 1.00s
+[LAPA-AILod] 已加载 | 远场 6000px | 闲置 AI 降频至 0.25s | 已 patch N 个 Update 重载
+[LAPA-GetItemsCache] 初始化 | TTL=0.50s | 缓存 Submarine.GetItems，所有 AI 共享
+[LAPA-Perf] 已启用：模式=独立/兼容 | 战区半径=3000
 ```
 
 进游戏 30 秒后：
 
 ```
-[XsGetItemsCache] 命中 X/Y (Z%) | 缓存条目 N
+[LAPA-GetItemsCache] 命中 X/Y (Z%) | 缓存条目 N
 ```
 
 命中率越高越好，目标 **> 80%**。低于 50% 说明没有 AI 在频繁调用 `GetItems`，那这部分开销本来就不在你的机器上。
@@ -236,7 +236,7 @@ C# 开关关掉的话，三个插件不会编译，剩下的只有 Lua 那部分
 | 系统 | 管什么 |
 |---|---|
 | Performance Fix | 全局 tick 节奏、interval、光影合并 |
-| XsCore | 拦截具体引擎调用、按条件跳过 |
+| LAPA | 拦截具体引擎调用、按条件跳过 |
 
 `xsperffix.lua` 启动时检测 Performance Fix，检出就进**兼容模式**：不接管 interval、不动优先级表，只追加战斗参与者。日志里会打印 `模式=兼容`。
 
@@ -244,7 +244,7 @@ C# 开关关掉的话，三个插件不会编译，剩下的只有 Lua 那部分
 
 **不需要任何兼容补丁**。
 
-XsCore 1.1.0 之前发过一个 `XsBtFix`（整份复制 BT 的 `bt_stalker.xml` / `bt_teleglitch.xml`，只补 `interval`），1.1.1 起**已移除**。原因：
+LAPA 1.1.0 之前发过一个 `XsBtFix`（整份复制 BT 的 `bt_stalker.xml` / `bt_teleglitch.xml`，只补 `interval`），1.1.1 起**已移除**。原因：
 
 | 问题 | 说明 |
 |---|---|

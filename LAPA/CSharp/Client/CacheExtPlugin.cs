@@ -8,7 +8,7 @@ using Barotrauma.LuaCs;
 using HarmonyLib;
 using Microsoft.Xna.Framework;
 
-namespace XsCore
+namespace LAPA
 {
     /// <summary>
     /// 调用热点缓存扩展（第一批：低风险，不碰数值语义）
@@ -97,7 +97,7 @@ namespace XsCore
             }
             catch (Exception ex)
             {
-                LuaCsLogger.LogError("[XsCacheExt] 读配置失败: " + ex.Message);
+                LuaCsLogger.LogError("[LAPA-CacheExt] 读配置失败: " + ex.Message);
             }
         }
 
@@ -122,7 +122,7 @@ namespace XsCore
 
         public void Initialize()
         {
-            _harmony = new Harmony("xs.cacheext");
+            _harmony = new Harmony("lapa.cacheext");
             LoadConfig();
 
             try
@@ -147,7 +147,7 @@ namespace XsCore
                     }
                     catch { }
                 }
-                LuaCsLogger.Log("[XsCacheExt] Item.GetComponent<T> 缓存: " + compMethods.Count + " 个重载");
+                LuaCsLogger.Log("[LAPA-CacheExt] Item.GetComponent<T> 缓存: " + compMethods.Count + " 个重载");
 
                 // ---- 2) Affliction.GetActiveEffect ----
                 var gae = AccessTools.Method(typeof(Affliction), "GetActiveEffect", Type.EmptyTypes);
@@ -156,7 +156,7 @@ namespace XsCore
                     _harmony.Patch(gae,
                         prefix: new HarmonyMethod(AccessTools.Method(typeof(CacheExtPlugin), nameof(GetActiveEffectPrefix))),
                         postfix: new HarmonyMethod(AccessTools.Method(typeof(CacheExtPlugin), nameof(GetActiveEffectPostfix))));
-                    LuaCsLogger.Log("[XsCacheExt] Affliction.GetActiveEffect 缓存已挂");
+                    LuaCsLogger.Log("[LAPA-CacheExt] Affliction.GetActiveEffect 缓存已挂");
                 }
 
                 // ---- 3) Submarine.GetHulls ----
@@ -166,7 +166,7 @@ namespace XsCore
                     _harmony.Patch(gh,
                         prefix: new HarmonyMethod(AccessTools.Method(typeof(CacheExtPlugin), nameof(GetHullsPrefix))),
                         postfix: new HarmonyMethod(AccessTools.Method(typeof(CacheExtPlugin), nameof(GetHullsPostfix))));
-                    LuaCsLogger.Log("[XsCacheExt] Submarine.GetHulls 缓存已挂");
+                    LuaCsLogger.Log("[LAPA-CacheExt] Submarine.GetHulls 缓存已挂");
                 }
 
                 // ---- 4) Character.GetDistanceToClosestPlayer ----
@@ -177,9 +177,9 @@ namespace XsCore
                     _harmony.Patch(gd,
                         prefix: new HarmonyMethod(AccessTools.Method(typeof(CacheExtPlugin), nameof(GetDistancePrefix))),
                         postfix: new HarmonyMethod(AccessTools.Method(typeof(CacheExtPlugin), nameof(GetDistancePostfix))));
-                    LuaCsLogger.Log("[XsCacheExt] Character.GetDistanceToClosestPlayer 缓存已挂 | 每 " + _playerDistFrames + " 帧重算");
+                    LuaCsLogger.Log("[LAPA-CacheExt] Character.GetDistanceToClosestPlayer 缓存已挂 | 每 " + _playerDistFrames + " 帧重算");
                 }
-                else LuaCsLogger.Log("[XsCacheExt] GetDistanceToClosestPlayer 未找到");
+                else LuaCsLogger.Log("[LAPA-CacheExt] GetDistanceToClosestPlayer 未找到");
 
                 // 帧计数：GameMain.Update 每帧递增（用于距离缓存的有效期判断）
                 var gmUpdate = AccessTools.Method(typeof(GameMain), "Update", new[] { typeof(Microsoft.Xna.Framework.GameTime) });
@@ -187,16 +187,16 @@ namespace XsCore
                 {
                     _harmony.Patch(gmUpdate, postfix: new HarmonyMethod(
                         AccessTools.Method(typeof(CacheExtPlugin), nameof(GameMainUpdatePostfix))));
-                    LuaCsLogger.Log("[XsCacheExt] 帧计数已挂");
+                    LuaCsLogger.Log("[LAPA-CacheExt] 帧计数已挂");
                 }
             }
             catch (Exception ex)
             {
-                LuaCsLogger.LogError("[XsCacheExt] 挂载失败: " + ex.Message);
+                LuaCsLogger.LogError("[LAPA-CacheExt] 挂载失败: " + ex.Message);
             }
 
             LuaCsLogger.Log(
-                $"[XsCacheExt] 初始化完成 | 组件={_cacheItemComponent} | 档位={_cacheActiveEffect} | 船体={_cacheHulls}");
+                $"[LAPA-CacheExt] 初始化完成 | 组件={_cacheItemComponent} | 档位={_cacheActiveEffect} | 船体={_cacheHulls}");
         }
 
         public void OnLoadCompleted() { }
@@ -437,7 +437,7 @@ namespace XsCore
                 double distRate = distTotal > 0 ? _distHits * 100.0 / distTotal : 0;
 
                 LuaCsLogger.Log(string.Format(
-                    "[XsCacheExt] 组件 {0:F1}% | 档位 {1:F1}% | 船体 {2:F1}% | 距离 {3:F1}% (省 {4:F0} 次 O(n²) 遍历)",
+                    "[LAPA-CacheExt] 组件 {0:F1}% | 档位 {1:F1}% | 船体 {2:F1}% | 距离 {3:F1}% (省 {4:F0} 次 O(n²) 遍历)",
                     compRate, effRate, hullRate, distRate, (double)_distHits));
 
                 _compHits = _compMisses = 0;

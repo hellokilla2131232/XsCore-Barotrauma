@@ -104,14 +104,14 @@ local AILodCs = nil
 local function TryBindAILod()
     -- 第一步：直接 CreateStatic（类型已注册时最快）
     local ok, v = pcall(function()
-        return LuaUserData.CreateStatic("XsAILod.AILodPlugin")
+        return LuaUserData.CreateStatic("LAPA.AILod.AILodPlugin")
     end)
     if ok and v ~= nil then return v end
 
     -- 第二步：先 RegisterType 再 CreateStatic
     local ok2, v2 = pcall(function()
-        LuaUserData.RegisterType("XsAILod.AILodPlugin")
-        return LuaUserData.CreateStatic("XsAILod.AILodPlugin")
+        LuaUserData.RegisterType("LAPA.AILod.AILodPlugin")
+        return LuaUserData.CreateStatic("LAPA.AILod.AILodPlugin")
     end)
     if ok2 and v2 ~= nil then return v2 end
 
@@ -129,18 +129,18 @@ do
         -- 仍保留少量重试（兼容某些 LuaCs 版本），但不再刷「未接入」。
         print("[AILod] 配置同步模式（面板改动经 AILod.cfg 生效，约 5 秒）")
         local tries = 0
-        Hook.Add("think", "XsAILodBindCs", function()
+        Hook.Add("think", "LAPAAILodBindCs", function()
             tries = tries + 1
             local got = TryBindAILod()
             if got ~= nil then
                 AILodCs = got
                 print("[AILod] C# 接入成功（第 " .. tries .. " 次重试）")
-                Hook.Remove("think", "XsAILodBindCs")
+                Hook.Remove("think", "LAPAAILodBindCs")
                 return
             end
             if tries >= 60 then
                 print("[AILod] 配置同步模式已确认（C# 每 5 秒读 AILod.cfg）")
-                Hook.Remove("think", "XsAILodBindCs")
+                Hook.Remove("think", "LAPAAILodBindCs")
             end
         end)
     end
@@ -302,14 +302,14 @@ local function BuildPanel()
         return
     end
 
-    easySettings.AddMenu("XsCore · AI LOD", function (frame)
+    easySettings.AddMenu("LAPA · AI LOD", function (frame)
         local list = easySettings.BasicList(frame, Vector2(0.72, 0.85))
         local content = list.Content          -- 坑1：必须用 Content
         local rt = content.RectTransform
 
         -- 标题
         GUI.TextBlock(GUI.RectTransform(Vector2(1, 0.05), rt),
-            "XsCore v" .. MOD_VERSION .. "  ·  AI LOD 设置", nil, nil)
+            "LAPA v" .. MOD_VERSION .. "  ·  AI LOD 设置", nil, nil)
         GUI.TextBlock(GUI.RectTransform(Vector2(1, 0.05), rt),
             "远处站着不动的 AI 会被降频，减少 Update 调用。", nil, nil)
 
@@ -485,7 +485,7 @@ end
 do
     local ok, err = pcall(BuildPanel)
     if ok then
-        print("[AILod] 面板已注册（ESC 菜单：XsCore · AI LOD / XsCore · 高级）")
+        print("[AILod] 面板已注册（ESC 菜单：LAPA · AI LOD / LAPA · 高级）")
     else
         print("[AILod] !! 面板注册失败: " .. tostring(err))
     end
@@ -493,7 +493,7 @@ end
 local function BuildAdvancedPanel()
     if not _G.easySettings then return end
 
-    easySettings.AddMenu("XsCore · 高级", function (frame)
+    easySettings.AddMenu("LAPA · 高级", function (frame)
         local list = easySettings.BasicList(frame, Vector2(0.72, 0.85))
         local content = list.Content
         local rt = content.RectTransform
@@ -666,7 +666,7 @@ end
 do
     local ok, err = pcall(BuildAdvancedPanel)
     if ok then
-        print("[AILod] 高级面板已注册（XsCore · 高级）")
+        print("[AILod] 高级面板已注册（LAPA · 高级）")
     else
         print("[AILod] !! 高级面板注册失败: " .. tostring(err))
     end
@@ -695,7 +695,7 @@ local function ShowStatus()
     print("    cl_ailod on / off       开关")
     print("    cl_ailod reload         重读配置文件")
     print("    cl_ailod reset          恢复默认")
-    print("  或按 ESC 用「XsCore · AI LOD」/「XsCore · 高级」面板调")
+    print("  或按 ESC 用「LAPA · AI LOD」/「LAPA · 高级」面板调")
     print("========================================")
     print("")
 end
