@@ -163,9 +163,16 @@ namespace XsAILod
         /// <summary>
         /// 多人时的视野保护半径。主机的 IsVisible 只覆盖主机自己的相机，
         /// 客户端玩家的视野只能靠「离最近任何玩家的距离」兜底。
-        /// 1400px 约等于一个屏幕的高度，超出这个距离的 AI 在屏幕上已经很小。
+        /// 1600px 配合 farRadius=2000，只剩 1600~2000 的窄窗口会降频。
         /// </summary>
-        private const float MultiplayerViewGuardPx = 1400f;
+        private const float MultiplayerViewGuardPx = 1600f;
+
+        /// <summary>
+        /// 多人时的闲置间隔上限。人眼识别停顿的阈值约 100~150ms，
+        /// 压到 0.12 秒后看起来只是「稍微迟钝」，不是「卡住」。
+        /// 单人不压 —— 反正没人看别人的屏幕。
+        /// </summary>
+        private const float MultiplayerIdleIntervalCap = 0.12f;
         private static readonly Stopwatch _clock = Stopwatch.StartNew();
 
         private static long _skipped;
@@ -807,7 +814,8 @@ namespace XsAILod
                         $"[XsAILod] 结果 | 跳过 {_skipped} | 通过 {_passed} | " +
                         $"跳过率 {(_skipped * 100.0 / totalCalls):F1}% | " +
                         $"受伤唤醒 {_damagedWake} | 计时表 {_next.Count} 个 | " +
-                        $"战斗={(_inCombat ? "是" : "否")} | 当前远场={(_inCombat ? _farRadius * CombatFarScale : _farRadius):F0}px | " +
+                        $"战斗={(_inCombat ? "是" : "否")} | 远场={(_inCombat ? _farRadius * CombatFarScale : _farRadius):F0}px | " +
+                        $"间隔={(GameMain.IsMultiplayer ? Math.Min(_idleInterval, MultiplayerIdleIntervalCap) : _idleInterval):F2}s | " +
                         $"已patch {_patched} 个 | 视野保护 {_viewOk}");
                     DiagAndLog(
                         $"[XsAILod] 滞回 | 切换 {_lodFlips} 次（其中移动退出 {_moveExit}） | 降频中 {_isLod.Count} 个 | " +
@@ -1042,7 +1050,13 @@ namespace XsAILod
                 }
 
                 if (_next.Count > 3000) { _next.Clear(); _isLod.Clear(); _lodSwitchAt.Clear(); _lodPos.Clear(); }
-                _next[__instance] = now + _idleInterval;
+                // 多人时把间隔压到 0.12 秒以内：
+                // 降频窗口本来就被视野保护收窄到 1600~2000px，
+                // 再加上更短的间隔，客户端几乎察觉不到。
+                float effIdle = GameMain.IsMultiplayer
+                    ? Math.Min(_idleInterval, MultiplayerIdleIntervalCap)
+                    : _idleInterval;
+                _next[__instance] = now + effIdle;
                 _passed++;
 
                 if (_next.Count > 3000) _next.Clear();

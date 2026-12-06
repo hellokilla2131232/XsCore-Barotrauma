@@ -1,5 +1,115 @@
 # XsCore 更新日志
 
+## 1.4.1
+
+这一版全是 bug 修复，没有新功能。修的是 1.4.0 上线后暴露的问题。
+
+### 修复：AI 会卡住不动
+
+降频时 Prefix 返回 false，跳过的是完整的 `Character.Update`（675 条指令）——
+包括位置、动画、状态结算，全都停 0.35 秒。
+
+而保护条件只有一个固定距离（900px）。900px 外但屏幕上看得见的 AI，
+就表现为「站着不动 0.35 秒」。
+
+现在加了两道保护：
+
+1. **相机视野保护**：只要 `Character.IsVisible` 为 true 就不降频。
+   引擎的 `DoVisibilityCheck` 会把角色包围盒（含所有肢体灯光范围）
+   与相机 WorldView 做相交判断 —— 灯光照亮的角色也算可见，比固定像素准得多。
+
+2. **多人时放大保护半径到 1600px**：主机的 `IsVisible` 只覆盖主机自己的相机，
+   客户端玩家的视野只能靠「离最近任何玩家的距离」兜底。
+   1600px 配合默认 `farRadius=2000`，只剩 1600~2000 的窄窗口会降频。
+
+服务端 / 专用服务器没有相机，`IsVisible` 恒为 false，不影响降频收益。
+
+### 修复：多人时客户端看到的 AI 更卡
+
+多人主机降频时，服务端 0.35 秒才更新一次 AI 位置，同步给客户端后
+客户端插值出来就是跳跃感 —— 这是「服务端降频 = 客户端卡顿」的固有矛盾。
+
+除了上面的视野保护，多人时还把闲置间隔压到 0.12 秒以内。
+人眼识别停顿的阈值约 100~150ms，0.12 秒看起来只是「稍微迟钝」，不是「卡住」。
+
+### 修复：AI 降频的 Prefix 会重复执行
+
+`PatchAll` 里用 `IsAssignableFrom` 枚举子类，`Character` 自己也会通过，
+于是 `Character.Update` 和 `AICharacter.Update` 都被挂了 Prefix。
+而 `AICharacter.Update` 内部会调 `base.Update()`，同一次更新进两次 Prefix。
+
+加了线程内深度控制（`_aiDepth`），内层直接放行。
+和诊断计时那边的 `_charDepth` 是同一套做法。
+
+### 修复：状态效果拦截器在热路径上做反射和字符串分配
+
+`StatusEffect.Apply` 的拦截器每次调用都做这些事：
+
+| 操作 | 开销 |
+| --- | --- |
+| `_intervalField.GetValue()` 反射 + 装箱 | ~80ns |
+| `_typeProp.GetValue().ToString()` 反射 + 枚举转字符串 | ~280ns |
+| `BuildSignature` 内部 2 次 ToString + 1 次拼接 | ~300ns |
+| HashSet / Dictionary 写入 | ~50ns |
+
+实测调用量 314 万次 / 30 秒，合计约 7% CPU。
+而且这些开销分散在几十万次调用里，区块计时完全看不到 ——
+这就是「归因覆盖只有 6.2% 却仍然卡」的原因。
+
+现在改成直接字段访问（`__instance.Interval` / `__instance.Type`）+ 枚举整数比较，
+签名统计降频到每 64 次采样一次，配置热重载降到每 256 次。
+单次检查从约 700ns 降到约 100ns。
+
+同样修了 `IsBehaviorEntity` 里的 `Identifier.ToString()`（改成 `.Value`，零分配）
+和受伤事件探针里的字符串拼接。
+
+实测：累计分配 67,335 MB → 55,965 MB（−17%）。
+
+### 修复：filelist.xml 缺 LuaCs 依赖声明
+
+没有 `<Dependency identifier="luacs">` 时，玩家没装 LuaCs 也能加载本模组，
+但 C# 插件静默失效 —— 面板空白、控制台无报错，看起来就是「装了没用」。
+
+现在补上了声明，游戏会明确提示缺少前置。
+
+### 多人职责划分
+
+四个插件现在都有 `IsAuthority()` 判断：
+
+| 补丁 | 生效范围 |
+| --- | --- |
+| `applyInterval`（状态效果节流） | 只在权威（单人 / 主机） |
+| `AILodPlugin`（AI 降频） | 只在权威（单人 / 主机） |
+| `cachePlayerDist` | 两端（纯计算，不影响结果） |
+| `projInterval` | 两端（纯渲染） |
+
+纯客户端降频只会让本地显示慢于服务端，没有任何收益 —— 现在直接跳过。
+
+启动日志会打出身份：
+
+```
+[XsAILod] 已加载 | ... | 多人·权威（主机，AI 降频生效）
+[XsStatusThrottle] 身份 | 多人·客户端（状态效果节流已跳过）
+```
+
+### 关于 `GameMain.Server` 的一个坑
+
+原本计划用 `GameMain.Server != null` 判断权威，实际不存在这个成员：
+
+```
+GameMain.NetworkMember  =  return GameMain.Client      (IL=2: ldsfld Client; ret)
+GameClient.IsServer     =  恒返回 false                (IL=2: ldc.i4.0; ret)
+GameServer 类型         =  在 DedicatedServer.dll
+```
+
+所以只能靠 `GameClient.IsServerOwner` 判断（ownerKey 在构造时传入）：
+单人返回 true，游戏内开服返回 true，加入别人的服返回 false。
+
+### 诊断改进
+
+- 区块计时补全物种归属：`CharacterHealth` / `AIController` / `Affliction`
+  通过 `.Character` / `.Source` 反查，18 个目标里 14 个能带物种前缀
+- AILod 结果行新增 `已patch N 个` 和 `视野保护 N`，便于确认保护是否生效
 ## 1.4.0
 
 这一版做的是**先把测量修对，再照着数据优化**。前面几版一直在调参数，但计时本身是错的 ——

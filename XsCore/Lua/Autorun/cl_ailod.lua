@@ -51,7 +51,7 @@ local CFG_PATH = GetCfgPath()
 local CFG_FILE = CFG_PATH
 
 -- 模组版本（发版时由 .github/scripts/bump-version.ps1 自动同步，别手改）
-local MOD_VERSION = "1.4.0"
+local MOD_VERSION = "1.4.1"
 
 local defaults = {
     farRadius      = 2000,
