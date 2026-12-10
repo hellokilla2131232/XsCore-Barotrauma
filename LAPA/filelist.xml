@@ -1,5 +1,5 @@
 ﻿<?xml version="1.0" encoding="utf-8"?>
-<contentpackage name="LAPA 性能优化" steamworkshopid="3851778945" corepackage="false" modversion="1.4.1" gameversion="1.15.34.1">
+<contentpackage name="LAPA 性能优化" steamworkshopid="3851778945" corepackage="false" modversion="1.4.1" gameversion="1.15.38.1">
     <!-- 纯性能优化包，不依赖任何内容模组
          C# : StatusThrottle（状态效果节流） + AILod（AI 距离分级）
               CacheExt（组件/档位/船体/距离缓存） + GetItemsCache（物品表缓存）
