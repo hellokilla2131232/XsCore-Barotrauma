@@ -606,6 +606,18 @@ namespace LAPA.StatusThrottle
         private static long _stackMemberIters;    // 累计遍历的成员数（= 累计物理体改写次数）
         private static int _stackMaxSize;         // 观察到的最大堆叠成员数
 
+        // 容器内 / 地上 的物品分布
+        //
+        // 为什么统计这个：Item.Update 的 489 条 IL 里，第 321~430 段
+        // 是 UpdateTransform / CurrentHull / ApplyWaterForces / Splash /
+        // 游泳速度倍率 —— 全是「物品在水里、在物理世界里的表现」。
+        // 柜子里的绷带既不在水里也不参与物理，这一整段对它纯属浪费。
+        //
+        // 但值不值得动，取决于容器内物品占多大比例。
+        private static long _itemInContainer;     // ParentInventory != null 的次数
+        private static long _itemOnGround;        // ParentInventory == null 的次数
+        private static int  _itemContainerMaxId;  // 观察到的最大物品 ID（估算总数用）
+
         private static void EnsureStackProbe()
         {
             if (_stackProbeTried) return;
@@ -731,6 +743,18 @@ namespace LAPA.StatusThrottle
             {
                 _profiledById[id] = true;
                 ProfilePrefab(__instance);
+            }
+
+            // 容器内外分布（只观测）
+            if (_diagLevel >= 1)
+            {
+                try
+                {
+                    if (__instance.ParentInventory != null) _itemInContainer++;
+                    else _itemOnGround++;
+                    if (id > _itemContainerMaxId) _itemContainerMaxId = id;
+                }
+                catch { }
             }
 
             // 堆叠同步统计（只观测）
@@ -1741,6 +1765,9 @@ namespace LAPA.StatusThrottle
             _stackOwnerUpdates = 0;
             _stackMemberIters = 0;
             _stackMaxSize = 0;
+            _itemInContainer = 0;
+            _itemOnGround = 0;
+            _itemContainerMaxId = 0;
             // Draw 不能在这里清零：Update 在 Draw 之前跑，清零就永远读到 0。
             // 这里只把上一帧 Draw 的累计值挪进快照，真正的清零在 DrawTimePrefix 里。
             _tDrawLast = _tDraw;
@@ -2343,8 +2370,23 @@ namespace LAPA.StatusThrottle
                     _stackOwnerUpdates, _stackMemberIters, _stackMaxSize);
             }
 
-            return string.Format("Item.Update={0} | Hull.Update={1}{2}",
-                _itemUpdateCalls, _hullUpdateCalls, stackPart);
+            // 容器内外分布：容器内的物品占 Item.Update 调用的几成
+            string placePart;
+            long total = _itemInContainer + _itemOnGround;
+            if (total == 0)
+            {
+                placePart = " | 位置=无数据";
+            }
+            else
+            {
+                placePart = string.Format(
+                    " | 容器内={0}({1:F1}%) 地上={2} 最大ID={3}",
+                    _itemInContainer, _itemInContainer * 100.0 / total,
+                    _itemOnGround, _itemContainerMaxId);
+            }
+
+            return string.Format("Item.Update={0} | Hull.Update={1}{2}{3}",
+                _itemUpdateCalls, _hullUpdateCalls, stackPart, placePart);
         }
 
         // ---------- Affliction 探针 ----------
