@@ -572,6 +572,56 @@ namespace LAPA.StatusThrottle
         private static readonly Dictionary<string, long> _skipStats = new Dictionary<string, long>();
         private static bool _itemArraysReady;
 
+        // ---------- 堆叠同步探针（只观测，不改行为）----------
+        //
+        // Item.Update 里有一段常驻循环：
+        //
+        //     if (isDroppedStackOwner && body != null)
+        //         foreach (var item in droppedStack)
+        //         {
+        //             if (item == this) continue;
+        //             item.body.Enabled = false;
+        //             item.body.SetTransformIgnoreContacts(this.SimPosition, this.body.Rotation, true);
+        //         }
+        //
+        // 也就是说：**掉在地上的一堆物品**（比如打完架满地弹壳），
+        // 由 owner 每帧遍历整个堆叠，逐个改写物理体的 transform。
+        // 32 个一堆 = 每帧 32 次 Farseer 的 SetTransformIgnoreContacts。
+        //
+        // 这个探针只统计「到底触发了多少次、每次遍历多少成员」，
+        // 用来判断值不值得优化，不改任何行为。
+        //
+        // 用 FieldRefAccess 而不是 GetValue：两个字段都是 private，
+        // 反射 GetValue 对 bool 会装箱，每秒几万次就是几 MB 的垃圾。
+        // FieldRefAccess 在初始化时生成委托，之后零分配。
+        //
+        // 延迟初始化：万一字段名对不上，不能把整个类的静态构造弄崩。
+        private static AccessTools.FieldRef<Item, bool> _fIsDroppedStackOwner;
+        private static AccessTools.FieldRef<Item, List<Item>> _fDroppedStack;
+        private static bool _stackProbeTried;
+        private static bool _stackProbeReady;
+
+        // 周期累计（每 30 秒清零一次）
+        private static long _stackOwnerUpdates;   // 走了堆叠循环的次数
+        private static long _stackMemberIters;    // 累计遍历的成员数（= 累计物理体改写次数）
+        private static int _stackMaxSize;         // 观察到的最大堆叠成员数
+
+        private static void EnsureStackProbe()
+        {
+            if (_stackProbeTried) return;
+            _stackProbeTried = true;
+            try
+            {
+                _fIsDroppedStackOwner = AccessTools.FieldRefAccess<Item, bool>("isDroppedStackOwner");
+                _fDroppedStack = AccessTools.FieldRefAccess<Item, List<Item>>("droppedStack");
+                _stackProbeReady = _fIsDroppedStackOwner != null && _fDroppedStack != null;
+            }
+            catch
+            {
+                _stackProbeReady = false;
+            }
+        }
+
         /// <summary>ID 位混合，保证同类物品也散到不同桶。</summary>
         private static int ItemBucketOf(Item item, int buckets)
         {
@@ -681,6 +731,33 @@ namespace LAPA.StatusThrottle
             {
                 _profiledById[id] = true;
                 ProfilePrefab(__instance);
+            }
+
+            // 堆叠同步统计（只观测）
+            if (_diagLevel >= 1)
+            {
+                EnsureStackProbe();
+                if (_stackProbeReady)
+                {
+                    try
+                    {
+                        if (_fIsDroppedStackOwner(__instance))
+                        {
+                            var stack = _fDroppedStack(__instance);
+                            if (stack != null)
+                            {
+                                int n = stack.Count - 1;   // 排除 owner 自己
+                                if (n > 0)
+                                {
+                                    _stackOwnerUpdates++;
+                                    _stackMemberIters += n;
+                                    if (n > _stackMaxSize) _stackMaxSize = n;
+                                }
+                            }
+                        }
+                    }
+                    catch { }
+                }
             }
 
             if (_itemSpread <= 1) return true;          // 未启用
@@ -1661,6 +1738,9 @@ namespace LAPA.StatusThrottle
             _tLight = 0; _nLight = 0;
             _tLightContained = 0; _nLightContained = 0;
             _nItem = _nChar = _nApply = _nHull = _nAff = 0;
+            _stackOwnerUpdates = 0;
+            _stackMemberIters = 0;
+            _stackMaxSize = 0;
             // Draw 不能在这里清零：Update 在 Draw 之前跑，清零就永远读到 0。
             // 这里只把上一帧 Draw 的累计值挪进快照，真正的清零在 DrawTimePrefix 里。
             _tDrawLast = _tDraw;
@@ -2245,7 +2325,26 @@ namespace LAPA.StatusThrottle
         private static string ItemHullSummary()
         {
             if (_itemHullPatched == 0) return "未挂";
-            return string.Format("Item.Update={0} | Hull.Update={1}", _itemUpdateCalls, _hullUpdateCalls);
+
+            // 堆叠同步：这 30 秒里跑了多少次、累计改写了多少个物理体
+            string stackPart;
+            if (!_stackProbeReady)
+            {
+                stackPart = " | 堆叠=探针未就绪";
+            }
+            else if (_stackOwnerUpdates == 0)
+            {
+                stackPart = " | 堆叠=未触发";
+            }
+            else
+            {
+                stackPart = string.Format(
+                    " | 堆叠 owner={0} 次 成员={1} 个 最大={2}",
+                    _stackOwnerUpdates, _stackMemberIters, _stackMaxSize);
+            }
+
+            return string.Format("Item.Update={0} | Hull.Update={1}{2}",
+                _itemUpdateCalls, _hullUpdateCalls, stackPart);
         }
 
         // ---------- Affliction 探针 ----------
