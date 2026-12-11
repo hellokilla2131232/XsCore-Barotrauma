@@ -198,6 +198,13 @@ namespace LAPA.AILod
             = new Dictionary<Character, float>();
         private static float _nextTargetLog;
         private static long _passed;
+
+        // 「本周期往计时表里写入了多少次」。
+        // 为什么需要它：_next 是「当前活跃的降频计时表」，
+        // 配置热重载会把它整体清空（让新参数立刻生效），
+        // 于是统计那一刻可能读到 0 —— 但这一周期明明跳过了上万次。
+        // 加这个累计值就能区分「确实没在降频」和「刚被清空」。
+        private static long _nextAdds;
         private static int _patched;
         private static float _nextStatsLog = 0f;   // 统计日志节流
 
@@ -844,6 +851,10 @@ namespace LAPA.AILod
                 if (_nextStatsLog <= 0f) { _nextStatsLog = now + 30f; return; }
                 if (now < _nextStatsLog) return;
                 _nextStatsLog = now + 30f;
+                // 先取快照再清零，否则下面打印出来的永远是 0。
+                // （_next 本身不清：它是活跃状态，清了会让所有 AI 重新开始计时）
+                long addsThisPeriod = _nextAdds;
+                _nextAdds = 0;
 
                 // 无条件打印漏斗（哪怕全 0，也能看出 patch 到底有没有在跑）
                 DiagAndLog(
@@ -858,7 +869,7 @@ namespace LAPA.AILod
                     DiagAndLog(
                         $"[LAPA-AILod] 结果 | 跳过 {_skipped} | 通过 {_passed} | " +
                         $"跳过率 {(_skipped * 100.0 / totalCalls):F1}% | " +
-                        $"受伤唤醒 {_damagedWake} | 计时表 {_next.Count} 个 | " +
+                        $"受伤唤醒 {_damagedWake} | 计时表 {_next.Count} 个(本周期写入 {addsThisPeriod}) | " +
                         $"战斗={(_inCombat ? "是" : "否")} | 远场={(_inCombat ? _farRadius * CombatFarScale : _farRadius):F0}px | " +
                         $"间隔={(GameMain.IsMultiplayer ? Math.Min(_idleInterval, MultiplayerIdleIntervalCap) : _idleInterval):F2}s | " +
                         $"已patch {_patched} 个 | 视野保护 {_viewOk}");
@@ -1102,6 +1113,7 @@ namespace LAPA.AILod
                     ? Math.Min(_idleInterval, MultiplayerIdleIntervalCap)
                     : _idleInterval;
                 _next[__instance] = now + effIdle;
+                _nextAdds++;
                 _passed++;
 
                 if (_next.Count > 3000) _next.Clear();
