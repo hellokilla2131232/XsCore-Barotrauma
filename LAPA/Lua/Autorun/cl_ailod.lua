@@ -612,7 +612,7 @@ local function BuildAdvancedPanel()
         local piSlider, piLabel
         local function PiText(v)
             if v <= 1 then return "当前 1 帧  │  已关闭" end
-            return string.format("当前 %d 帧（省 %.0f%%）  │  范围 0~8  │  建议 0 或 2  │  只影响观感和音效", v, (1 - 1 / v) * 100)
+            return string.format("当前 %d 帧（省 %.0f%%）  │  范围 0~8  │  建议 2~4  │  只影响观感和音效", v, (1 - 1 / v) * 100)
         end
         local function ApplyPi(v, fromSlider)
             v = Clamp(math.floor((tonumber(v) or 2) + 0.5), 0, 8)
@@ -623,6 +623,37 @@ local function BuildAdvancedPanel()
         end
         piSlider = easySettings.Slider(content, 0, 8, function (v) ApplyPi(v, true) end, cfg.projInterval or 2)
         piLabel = T(PiText(cfg.projInterval or 2), 0.03)
+
+        -------------------------------------------------------------
+        -- 物品更新间隔（itemSpread）
+        -------------------------------------------------------------
+        -- 为什么放在「表现层节流」后面：它们同一类 ——
+        -- 都是「看不见的优化，调错了才感觉到副作用」。
+        -- 基础面板那几项（远场/间隔）调错立刻能看出来，不适合放这个。
+        T("物品更新间隔（帧）—— 静止物品多久更新一次", 0.04)
+
+        local isSlider, isLabel
+        local function IsText(v)
+            if v <= 1 then return "当前 0 帧  │  已关闭（每个物品每帧都更新）" end
+            return string.format(
+                "当前 %d 帧（省 %.0f%%）  │  范围 0~8  │  建议 0 或 2~4  │  装填 / 修复可能出现延迟",
+                v, (1 - 1 / v) * 100)
+        end
+        local function ApplyIs(v, fromSlider)
+            v = Clamp(math.floor((tonumber(v) or 0) + 0.5), 0, 8)
+            if v <= 1 then v = 0 end
+            cfg.itemSpread = v
+            -- 累积时间补偿固定跟随：
+            -- 开 = 跳过的帧把 deltaTime 攒着，下次一次补上（逻辑等价）
+            -- 关 = 物品状态真的慢 N 倍（修复/装填会明显变慢）
+            -- 这个选项不该让玩家碰，所以自动设置。
+            cfg.itemSpreadAccum = (v > 1) and 1 or 0
+            if not fromSlider and isSlider then isSlider.BarScrollValue = v end
+            if isLabel then pcall(function() isLabel.Text = IsText(v) end) end
+            SaveCfg()
+        end
+        isSlider = easySettings.Slider(content, 0, 8, function (v) ApplyIs(v, true) end, cfg.itemSpread or 0)
+        isLabel = T(IsText(cfg.itemSpread or 0), 0.03)
 
         -------------------------------------------------------------
         -- 距离缓存
