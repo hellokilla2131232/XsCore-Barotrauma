@@ -696,6 +696,19 @@ namespace LAPA.StatusThrottle
                             || cn == "Pump" || cn == "MotionSensor" || cn == "Sonar"
                             || cn == "Reactor" || cn == "Steering") return true;
 
+                        // 切割器 / 焊枪：喷火粒子挂在 RepairTool 里
+                        //     <RepairTool>
+                        //       <ParticleEmitter particle="plasma" particlespersecond="50" />
+                        //       <LightComponent LightColor="204,178,255,100" Flicker="0.5" />
+                        //     </RepairTool>
+                        // 原版等离子切割器靠 Holdable 侥幸被保护了，
+                        // 但 mod 变体可能去掉 Holdable（做成固定工具、炮塔挂件），
+                        // 那样喷火就会因为节流而闪烁甚至消失。
+                        if (cn == "RepairTool") return true;
+
+                        // 光源：Flicker 是每帧算的，节流会让灯光闪得不对劲
+                        if (cn == "LightComponent") return true;
+
                         // 投掷物 / 引信：手雷、炸药、陷阱的计时全在这里推进，
                         // 降频会导致引信慢 N 倍（丢出去不炸）
                         if (cn == "Throwable") return true;
