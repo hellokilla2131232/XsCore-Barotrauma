@@ -692,7 +692,20 @@ namespace LAPA.StatusThrottle
 
                         // 推进器（手持推进器也靠每帧更新）
                         if (cn == "Propulsion") return true;
-                        if (cn == "Turret" || cn == "ItemContainer" || cn == "Engine"
+                        // 注意：ItemContainer 故意不在这里。
+                        //
+                        // 之前的版本把它当关键设备保护，结果潜艇上每一个柜子、
+                        // 箱子、储物桶都被保护 —— 实测 3358 个物品被判定为关键
+                        // 设备、只有 506 个真正被分桶，itemSpread=4 形同虚设。
+                        //
+                        // 而且 ItemContainer.Update（IL=322）里调了 3 次
+                        // Int32.ToString 给 SendSignal 用，3358 个容器 × 60 FPS
+                        // × 3 个字符串 = 每秒 60 万个字符串分配，这是 GC 压力的
+                        // 主要来源（实测累计分配 641 GB、托管堆 7.8 GB）。
+                        //
+                        // 容器本身不需要每帧更新，SendSignal 延迟 3 帧（50ms）
+                        // 对信号逻辑基本无感。所以放它进来接受分桶节流。
+                        if (cn == "Turret" || cn == "Engine"
                             || cn == "Pump" || cn == "MotionSensor" || cn == "Sonar"
                             || cn == "Reactor" || cn == "Steering") return true;
 
@@ -828,14 +841,21 @@ namespace LAPA.StatusThrottle
             if (bucket != CurrentItemSlot(_itemSpread))
             {
                 // 诊断：记录被跳过的物品 ID
-                try
+                // 只在 diag 开启时记 —— 原来是无条件记，
+                // Identifier.ToString() 每次分配一个字符串，
+                // 每秒几万次跳过就是每秒几 MB 垃圾。
+                if (_diagLevel >= 1)
                 {
-                    string pid = __instance.Prefab != null ? __instance.Prefab.Identifier.ToString() : "?";
-                    long c;
-                    _skipStats.TryGetValue(pid, out c);
-                    _skipStats[pid] = c + 1;
+                    try
+                    {
+                        string pid = __instance.Prefab != null
+                            ? __instance.Prefab.Identifier.Value : "?";
+                        long c;
+                        _skipStats.TryGetValue(pid, out c);
+                        _skipStats[pid] = c + 1;
+                    }
+                    catch { }
                 }
-                catch { }
                 return false;                            // 本帧不轮到它
             }
 
