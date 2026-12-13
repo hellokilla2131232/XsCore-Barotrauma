@@ -3617,6 +3617,42 @@ namespace LAPA.StatusThrottle
                 _itemSpread, _itemSpreadAccum != 0 ? "累积" : "不累积",
                 accumCount, bucketCount, critCount, _itemArraysReady));
 
+            // 关键设备的类型分布：为什么会有几千个被判定为「关键」
+            if (critCount > 0)
+            {
+                var critTypes = new Dictionary<string, int>();
+                var itemList = Item.ItemList;
+                if (itemList != null)
+                {
+                    for (int i = 0; i < itemList.Count; i++)
+                    {
+                        var it = itemList[i];
+                        if (it == null || it.Removed) continue;
+                        int iid = it.ID;
+                        if (iid < 0 || iid >= ItemIdSlots) continue;
+                        if (_itemCriticalById[iid] != 1) continue;
+                        string key = "?";
+                        try
+                        {
+                            key = it.Prefab != null ? it.Prefab.Identifier.Value : "?";
+                            if (key.Length > 22) key = key.Substring(0, 22);
+                        }
+                        catch { }
+                        if (critTypes.ContainsKey(key)) critTypes[key]++;
+                        else critTypes[key] = 1;
+                    }
+                }
+                var topCrit = critTypes.OrderByDescending(kv => kv.Value).Take(10).ToList();
+                var sb2 = new System.Text.StringBuilder();
+                sb2.Append("关键设备TOP10 | ");
+                for (int i = 0; i < topCrit.Count; i++)
+                {
+                    if (i > 0) sb2.Append(", ");
+                    sb2.Append(topCrit[i].Key).Append('=').Append(topCrit[i].Value);
+                }
+                Diag2(sb2.ToString());
+            }
+
             // 诊断：被跳过最多的 20 个物品
             if (_skipStats.Count > 0)
             {
