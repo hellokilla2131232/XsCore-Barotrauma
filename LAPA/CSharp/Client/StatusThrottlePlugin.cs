@@ -1088,6 +1088,61 @@ namespace LAPA.StatusThrottle
             catch { return true; }
         }
 
+        // ---------- 短命碰撞体识别 ----------
+        //
+        // 有些 mod 用「生成一个临时物品 → 0.02 秒后 OnSpawn Remove」的方式
+        // 做碰撞检测或伤害判定。最典型的是浊心斯卡蒂的 Skadi_Claymore：
+        //
+        //     <StatusEffect type="OnActive">
+        //       <Conditional Hitting="eq true" />
+        //       <SpawnItem identifier="colliderTides" />
+        //     </StatusEffect>
+        //
+        //     <Item identifier="colliderTides">
+        //       <StatusEffect type="OnSpawn" delay="0.02"><Remove /></StatusEffect>
+        //
+        // 战斗中每帧生成一个、0.02 秒后销毁，实测峰值 213 个/秒。
+        // 每次都是完整的 new Item() + 物理体 + 组件 + 加入 ItemList，
+        // GC 因此每秒跑 48 次 Gen0、3 次 Gen1，30 秒内停顿 1733ms。
+        //
+        // 这些物品的 Update 完全没意义 —— 它们只需要 Body 参与物理检测，
+        // 0.02 秒后就没了。跳过它们的 Update 能省下大量开销。
+        private static readonly System.Collections.Generic.HashSet<string> _ephemeralColliders
+            = new System.Collections.Generic.HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        /// <summary>
+        /// 判断是不是「出生即销毁的临时碰撞体」。
+        /// 依据：identifier 里带 collider / 以 collider 结尾，且不是长命护盾之类的。
+        /// 判定结果按 prefab 缓存 —— 同一个 prefab 只判一次。
+        /// </summary>
+        private static bool IsEphemeralCollider(Item item)
+        {
+            try
+            {
+                var prefab = item.Prefab;
+                if (prefab == null || prefab.Identifier == null) return false;
+
+                string idv = prefab.Identifier.Value;
+                if (string.IsNullOrEmpty(idv)) return false;
+
+                // 白名单：明确需要保留 Update 的（长命护盾/屏障）
+                if (idv.IndexOf("shield", StringComparison.OrdinalIgnoreCase) >= 0) return false;
+                if (idv.IndexOf("barrier", StringComparison.OrdinalIgnoreCase) >= 0) return false;
+
+                if (_ephemeralColliders.Contains(idv)) return true;
+
+                // 含 collider 的短命物体
+                if (idv.IndexOf("collider", StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    _ephemeralColliders.Add(idv);
+                    return true;
+                }
+
+                return false;
+            }
+            catch { return false; }
+        }
+
         /// <summary>
         /// 这个物品是不是正被某个角色拿在手上或穿在身上。
         ///
@@ -1294,6 +1349,11 @@ namespace LAPA.StatusThrottle
                     catch { }
                 }
             }
+
+            // 临时碰撞体：直接跳过 Update。
+            // 它们 0.02 秒后就被 OnSpawn 的 Remove 干掉了，Update 纯属浪费。
+            // 而且这类物品会被大量生成（实测 213 个/秒），跳过收益很大。
+            if (IsEphemeralCollider(__instance)) return false;
 
             if (_itemSpread <= 1) return true;          // 未启用
 
