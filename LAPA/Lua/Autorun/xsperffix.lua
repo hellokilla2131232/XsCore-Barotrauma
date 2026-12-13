@@ -34,7 +34,10 @@ local CFG = {
     -- 原来是 500ms。日志显示卡顿间隔集中在 1~2 秒，是这里和
     -- C# 侧的 SweepLights 撞在一起。战斗状态变化 1.2 秒才响应一次
     -- 完全够用（AI 的降频本来就在 0.35 秒量级）。
-    RescanIntervalMs   = 1200,
+    -- 1200ms 还是太频繁：日志里 100~140ms 的卡顿间隔集中在 2~3 秒，
+    -- 和这里（1200ms）+ ClearPriority（每 4 轮 = 4.8 秒）叠加吻合。
+    -- 战斗状态变化 3 秒响应一次够用（AI 降频本身在 0.35 秒量级）。
+    RescanIntervalMs   = 3000,
 
     -- 兼容模式下是否也提升手持物（默认开，开销很小）
     BoostItemsInCombat = true,
@@ -203,7 +206,7 @@ local function Rescan()
     -- 但不能每轮都清：ClearPriorityItem 会把 LuaCs 内部的 HashSet 整个清掉，
     -- 然后下面再逐个加回来，反复重建哈希表是实打实的开销。
     rescanCount = (rescanCount or 0) + 1
-    local needRebuild = (rescanCount % 4 == 1)
+    local needRebuild = (rescanCount % 8 == 1)
     if needRebuild and not CompatMode then
         pcall(function() Game.ClearPriorityCharacter() end)
         pcall(function() Game.ClearPriorityItem() end)
