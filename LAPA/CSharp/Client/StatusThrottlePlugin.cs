@@ -2440,25 +2440,6 @@ namespace LAPA.StatusThrottle
         {
             if (_itemHullPatched == 0) return "未挂";
 
-            // 关键设备判定缓存每个统计周期清一次（30 秒）。
-            //
-            // 为什么需要：IsHeldByCharacter 依赖 ParentInventory，
-            // 物品从柜子被拿起来时这个值会变。
-            // 不清的话，拿在手上的电线/药品还是「普通物品」，
-            // 会被 itemSpread 节流 → 接线、打针时明显卡顿。
-            //
-            // 成本：65536 个 sbyte 重置（约 30 微秒），
-            // 之后活跃物品各重算一次（每个约 500ns）。
-            // 30 秒一次，可以忽略。
-            try
-            {
-                if (_itemArraysReady)
-                {
-                    for (int i = 0; i < ItemIdSlots; i++) _itemCriticalById[i] = -1;
-                }
-            }
-            catch { }
-
             // 先取快照，再清零 —— 否则下面读到的永远是 0。
             long stackOwners = _stackOwnerUpdates;
             long stackIters = _stackMemberIters;
@@ -3678,6 +3659,24 @@ namespace LAPA.StatusThrottle
             Diag2(string.Format("分散 | itemSpread={0} | 模式={1} | 有累积={2} | 已分桶={3} | 关键设备={4} | 数组就绪={5}",
                 _itemSpread, _itemSpreadAccum != 0 ? "累积" : "不累积",
                 accumCount, bucketCount, critCount, _itemArraysReady));
+
+            // 关键设备判定缓存每个统计周期清一次（30 秒）。
+            //
+            // 为什么需要：IsHeldByCharacter 依赖 ParentInventory，
+            // 物品从柜子被拿起来时这个值会变。
+            // 不清的话，拿在手上的电线/药品还是「普通物品」，
+            // 会被 itemSpread 节流 → 接线、打针时明显卡顿。
+            //
+            // 位置很关键：必须在上面统计完 critCount 之后再清，
+            // 否则这一行永远打印 0（之前就踩过一次，清了才统计）。
+            try
+            {
+                if (_itemArraysReady)
+                {
+                    for (int i = 0; i < ItemIdSlots; i++) _itemCriticalById[i] = -1;
+                }
+            }
+            catch { }
 
             // 关键设备的类型分布：为什么会有几千个被判定为「关键」
             if (critCount > 0)
