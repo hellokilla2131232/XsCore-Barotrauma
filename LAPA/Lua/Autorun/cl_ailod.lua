@@ -375,17 +375,30 @@ local function BuildPanel()
         local function ApplyDistance(v, fromSlider)
             if syncing then return end
             syncing = true
-            v = math.floor(Clamp(tonumber(v) or cfg.farRadius, DIST_MIN, DIST_MAX))
-            cfg.farRadius = v
-            if distBox then distBox.Text = tostring(v) end
-            if not fromSlider and distSlider then
-                distSlider.BarScrollValue = v
-            end
-            if AILodCs then
-                pcall(function() AILodCs.SetFarRadius(cfg.farRadius) end)
-            end
-            SaveCfg()
+            -- 用 pcall 包住整个函数体：
+            -- distBox.Text / distSlider.BarScrollValue 在面板已关闭或被 GC 时会抛异常，
+            -- 一旦抛在 syncing = false 之前，这个标志就永久卡在 true，
+            -- 之后所有拖动都被开头的 `if syncing then return end` 吃掉 ——
+            -- 表现就是「改了没反应」。
+            local ok, err = pcall(function()
+                v = math.floor(Clamp(tonumber(v) or cfg.farRadius, DIST_MIN, DIST_MAX))
+                cfg.farRadius = v
+                if distBox then pcall(function() distBox.Text = tostring(v) end) end
+                if not fromSlider and distSlider then
+                    pcall(function() distSlider.BarScrollValue = v end)
+                end
+                if AILodCs then
+                    pcall(function() AILodCs.SetFarRadius(cfg.farRadius) end)
+                end
+                local saved = SaveCfg()
+                if not saved then
+                    print("[AILod] 警告：配置写入失败，改动可能不会生效")
+                end
+            end)
             syncing = false
+            if not ok then
+                print("[AILod] ApplyDistance 出错: " .. tostring(err))
+            end
         end
 
         GUI.TextBlock(GUI.RectTransform(Vector2(1, 0.04), rt),
@@ -424,19 +437,30 @@ local function BuildPanel()
         local function ApplyInterval(v, fromSlider)
             if syncingIv then return end
             syncingIv = true
-            v = Clamp(tonumber(v) or cfg.idleInterval, IV_MIN, IV_MAX)
-            -- 保留两位小数
-            v = math.floor(v * 100 + 0.5) / 100
-            cfg.idleInterval = v
-            if ivBox then ivBox.Text = string.format("%.2f", v) end
-            if not fromSlider and ivSlider then
-                ivSlider.BarScrollValue = v
-            end
-            if AILodCs then
-                pcall(function() AILodCs.SetIdleInterval(cfg.idleInterval) end)
-            end
-            SaveCfg()
+            -- 和 ApplyDistance 同样的原因：ivBox.Text / ivSlider.BarScrollValue
+            -- 在面板关闭后会抛，一旦抛在 syncingIv = false 之前，
+            -- 后面所有改动都会被开头的 return 吃掉。
+            local ok, err = pcall(function()
+                v = Clamp(tonumber(v) or cfg.idleInterval, IV_MIN, IV_MAX)
+                -- 保留两位小数
+                v = math.floor(v * 100 + 0.5) / 100
+                cfg.idleInterval = v
+                if ivBox then pcall(function() ivBox.Text = string.format("%.2f", v) end) end
+                if not fromSlider and ivSlider then
+                    pcall(function() ivSlider.BarScrollValue = v end)
+                end
+                if AILodCs then
+                    pcall(function() AILodCs.SetIdleInterval(cfg.idleInterval) end)
+                end
+                local saved = SaveCfg()
+                if not saved then
+                    print("[AILod] 警告：配置写入失败，改动可能不会生效")
+                end
+            end)
             syncingIv = false
+            if not ok then
+                print("[AILod] ApplyInterval 出错: " .. tostring(err))
+            end
         end
 
         GUI.TextBlock(GUI.RectTransform(Vector2(1, 0.04), rt),
