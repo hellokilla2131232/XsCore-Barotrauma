@@ -624,9 +624,21 @@ namespace LAPA.StatusThrottle
             _stackProbeTried = true;
             try
             {
-                _fIsDroppedStackOwner = AccessTools.FieldRefAccess<Item, bool>("isDroppedStackOwner");
-                _fDroppedStack = AccessTools.FieldRefAccess<Item, List<Item>>("droppedStack");
-                _stackProbeReady = _fIsDroppedStackOwner != null && _fDroppedStack != null;
+                // 用 FieldInfo 重载而不是字符串重载：
+                // 字符串版在部分 Harmony 版本里拿不到 private 字段，
+                // 直接返回 null 或抛异常，导致探针永远「未就绪」。
+                var f1 = AccessTools.Field(typeof(Item), "isDroppedStackOwner");
+                var f2 = AccessTools.Field(typeof(Item), "droppedStack");
+                if (f1 != null && f2 != null)
+                {
+                    _fIsDroppedStackOwner = AccessTools.FieldRefAccess<Item, bool>(f1);
+                    _fDroppedStack = AccessTools.FieldRefAccess<Item, List<Item>>(f2);
+                    _stackProbeReady = _fIsDroppedStackOwner != null && _fDroppedStack != null;
+                }
+                else
+                {
+                    _stackProbeReady = false;
+                }
             }
             catch
             {
@@ -1795,12 +1807,11 @@ namespace LAPA.StatusThrottle
             _tLight = 0; _nLight = 0;
             _tLightContained = 0; _nLightContained = 0;
             _nItem = _nChar = _nApply = _nHull = _nAff = 0;
-            _stackOwnerUpdates = 0;
-            _stackMemberIters = 0;
-            _stackMaxSize = 0;
-            _itemInContainer = 0;
-            _itemOnGround = 0;
-            _itemContainerMaxId = 0;
+            // 注意：堆叠 / 容器内外这几个计数器不在这里清零。
+            // 它们是「30 秒统计周期内的累计值」，如果每帧清，
+            // 统计输出时永远读到 0 —— 之前 _itemInContainer 一直显示
+            // 「位置=无数据」就是这个原因。
+            // 正确的清零点在 ItemHullSummary 里（取完快照再清）。
             // Draw 不能在这里清零：Update 在 Draw 之前跑，清零就永远读到 0。
             // 这里只把上一帧 Draw 的累计值挪进快照，真正的清零在 DrawTimePrefix 里。
             _tDrawLast = _tDraw;
@@ -2386,13 +2397,31 @@ namespace LAPA.StatusThrottle
         {
             if (_itemHullPatched == 0) return "未挂";
 
+            // 先取快照，再清零 —— 否则下面读到的永远是 0。
+            long stackOwners = _stackOwnerUpdates;
+            long stackIters = _stackMemberIters;
+            int stackMax = _stackMaxSize;
+            long inContainer = _itemInContainer;
+            long onGround = _itemOnGround;
+            int maxId = _itemContainerMaxId;
+            bool probeReady = _stackProbeReady;
+
+            // 清零放到这里（每个统计周期一次），
+            // 而不是 GameMainUpdatePrefix 里（每帧一次）
+            _stackOwnerUpdates = 0;
+            _stackMemberIters = 0;
+            _stackMaxSize = 0;
+            _itemInContainer = 0;
+            _itemOnGround = 0;
+            _itemContainerMaxId = 0;
+
             // 堆叠同步：这 30 秒里跑了多少次、累计改写了多少个物理体
             string stackPart;
-            if (!_stackProbeReady)
+            if (!probeReady)
             {
                 stackPart = " | 堆叠=探针未就绪";
             }
-            else if (_stackOwnerUpdates == 0)
+            else if (stackOwners == 0)
             {
                 stackPart = " | 堆叠=未触发";
             }
@@ -2400,12 +2429,12 @@ namespace LAPA.StatusThrottle
             {
                 stackPart = string.Format(
                     " | 堆叠 owner={0} 次 成员={1} 个 最大={2}",
-                    _stackOwnerUpdates, _stackMemberIters, _stackMaxSize);
+                    stackOwners, stackIters, stackMax);
             }
 
             // 容器内外分布：容器内的物品占 Item.Update 调用的几成
             string placePart;
-            long total = _itemInContainer + _itemOnGround;
+            long total = inContainer + onGround;
             if (total == 0)
             {
                 placePart = " | 位置=无数据";
@@ -2414,8 +2443,8 @@ namespace LAPA.StatusThrottle
             {
                 placePart = string.Format(
                     " | 容器内={0}({1:F1}%) 地上={2} 最大ID={3}",
-                    _itemInContainer, _itemInContainer * 100.0 / total,
-                    _itemOnGround, _itemContainerMaxId);
+                    inContainer, inContainer * 100.0 / total,
+                    onGround, maxId);
             }
 
             return string.Format("Item.Update={0} | Hull.Update={1}{2}{3}",
@@ -2845,15 +2874,46 @@ namespace LAPA.StatusThrottle
                     else if (key.Equals("itemSpread", StringComparison.OrdinalIgnoreCase))
                     {
                         int sp;
-                        if (int.TryParse(val, out sp)) _itemSpread = (sp == 2 || sp == 4 || sp == 8 || sp == 16) ? sp : 0;
+                        if (int.TryParse(val, out sp))
+                        {
+                            int newSpread = (sp == 2 || sp == 4 || sp == 8 || sp == 16) ? sp : 0;
+                            // 分桶数变了，旧的分桶结果就无效了 —— 必须清，
+                            // 否则物品还留在旧桶里，新桶永远轮不到它。
+                            if (newSpread != _itemSpread)
+                            {
+                                _itemSpread = newSpread;
+                                if (_itemArraysReady)
+                                {
+                                    for (int i = 0; i < ItemIdSlots; i++) _itemBucketById[i] = 0;
+                                }
+                            }
+                        }
                     }
                     else if (key.Equals("itemSpreadAccum", StringComparison.OrdinalIgnoreCase))
                     {
                         int ac;
-                        if (int.TryParse(val, out ac)) _itemSpreadAccum = (ac == 0) ? 0 : 1;
-                        // 模式变了要清缓存，否则旧判定残留
-                        if (_itemArraysReady)
-                            for (int i = 0; i < ItemIdSlots; i++) _itemCriticalById[i] = -1;
+                        if (int.TryParse(val, out ac))
+                        {
+                            int newAccum = (ac == 0) ? 0 : 1;
+                            // 只在值真的变化时才清缓存。
+                            // 原来是无条件清 —— 只要 cfg 被 touch 过一次，
+                            // LoadConfig 就把 65536 个判定槽位全部重置为 -1，
+                            // 统计时读到 关键设备=0（实际有 5000 多个）。
+                            // 而且每次重置后所有物品都要重新判定一遍。
+                            if (newAccum != _itemSpreadAccum)
+                            {
+                                _itemSpreadAccum = newAccum;
+                                if (_itemArraysReady)
+                                {
+                                    for (int i = 0; i < ItemIdSlots; i++)
+                                    {
+                                        _itemCriticalById[i] = -1;
+                                        _itemBucketById[i] = 0;
+                                        _itemAccumById[i] = 0f;
+                                    }
+                                }
+                            }
+                        }
                     }
                     else if (key.Equals("projInterval", StringComparison.OrdinalIgnoreCase))
                     {
