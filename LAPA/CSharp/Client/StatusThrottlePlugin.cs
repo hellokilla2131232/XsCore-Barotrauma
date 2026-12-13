@@ -1036,6 +1036,20 @@ namespace LAPA.StatusThrottle
         // 否则纯 deltaTime 累加型效果（回血、中毒）会被少算。
         private static int _applyThrottle = 3;          // 0 或 1 = 关闭；3 = 每 3 帧一次
 
+        // ---------- StatusEffect.UpdateAll 帧节流 ----------
+        //
+        // 实测 U:StatusEffects 在满场景下 4.47ms（仅次于 Items 8.26ms）。
+        // 它遍历 StatusEffect.DurationList —— 所有正在生效的持续状态效果。
+        //
+        // 和 Item.Update 不同，这里的开销主要不是「按 deltaTime 做的积分」，
+        // 而是遍历列表 + 条件判断 + Any() 委托调用，这部分是固定的每帧成本。
+        // 所以帧节流在这里能真正省下时间（Item 那边省不了是这个原因）。
+        //
+        // 用累积模式保证逻辑等价：跳过时把 deltaTime 攒着，轮到时一次性补上。
+        private static int _seInterval = 0;             // 0/1 = 关闭；N = 每 N 帧一次
+        private static float _seAccum;
+        private static long _seRun, _seSkip;
+
         /// <summary>
         /// 当前进程是不是权威（决定游戏逻辑的那一方）。
         /// </summary>
@@ -1279,6 +1293,24 @@ namespace LAPA.StatusThrottle
                     else Diag("诊断 | ApplyStatusEffects 未找到，节流未挂");
                 }
                 catch (Exception ex) { Diag("诊断 | ApplyStatusEffects 节流异常: " + ex.Message); }
+
+                // ---------- StatusEffect.UpdateAll 帧节流 ----------
+                // 实测 U:StatusEffects 4.47ms，是 Update 里第二大项。
+                // 它遍历所有生效中的持续状态效果，开销是固定的遍历 + 条件判断，
+                // 与 deltaTime 无关 —— 所以帧节流在这里真能省时间。
+                try
+                {
+                    var seu = AccessTools.Method(typeof(StatusEffect), "UpdateAll",
+                        new[] { typeof(float) });
+                    if (seu != null)
+                    {
+                        _harmony.Patch(seu, prefix: new HarmonyMethod(
+                            AccessTools.Method(typeof(StatusThrottlePlugin), nameof(StatusEffectUpdateAllPrefix))));
+                        Diag("诊断 | StatusEffect.UpdateAll 节流已挂 | 每 " + _seInterval + " 帧一次（0/1 = 关闭）");
+                    }
+                    else Diag("诊断 | StatusEffect.UpdateAll 未找到");
+                }
+                catch (Exception ex) { Diag("诊断 | StatusEffect.UpdateAll 节流异常: " + ex.Message); }
 
                 // ---------- Character.UpdateProjSpecific 帧节流 ----------
                 try
@@ -2712,6 +2744,33 @@ namespace LAPA.StatusThrottle
 
         // ---------- Character.ApplyStatusEffects 帧节流 ----------
         // 返回 false = 跳过本次执行（Harmony 直接跳过原方法）
+        /// <summary>
+        /// StatusEffect.UpdateAll 帧节流。
+        ///
+        /// UpdateAll(float deltaTime) 是 static 方法，由 GameMain.Update 每帧调用，
+        /// 内部遍历 StatusEffect.DurationList（全部生效中的持续效果）。
+        ///
+        /// 累积模式：跳过的帧把 deltaTime 存进 _seAccum，轮到时一次性交给原方法。
+        /// 这样燃烧/出血/中毒的总伤害不变，只是结算粒度粗了 N 帧（50ms × N）。
+        /// </summary>
+        private static bool StatusEffectUpdateAllPrefix(ref float deltaTime)
+        {
+            if (_seInterval <= 1) return true;   // 关闭
+
+            _seAccum += deltaTime;
+
+            if ((_gameFrame % _seInterval) != 0)
+            {
+                _seSkip++;
+                return false;
+            }
+
+            deltaTime = _seAccum;
+            _seAccum = 0f;
+            _seRun++;
+            return true;
+        }
+
         private static bool ApplyStatusEffectsThrottlePrefix(Character __instance, ref float deltaTime)
         {
             if (_applyThrottle <= 1) return true;
@@ -3046,6 +3105,20 @@ namespace LAPA.StatusThrottle
                         // Character.ApplyStatusEffects 帧节流：0/1 = 关闭，N = 每 N 帧一次
                         int ai2;
                         if (int.TryParse(val, out ai2)) _applyThrottle = Math.Max(0, Math.Min(16, ai2));
+                    }
+                    else if (key.Equals("seInterval", StringComparison.OrdinalIgnoreCase))
+                    {
+                        // StatusEffect.UpdateAll 帧节流：0/1 = 关闭，N = 每 N 帧一次
+                        int se;
+                        if (int.TryParse(val, out se))
+                        {
+                            int nse = Math.Max(0, Math.Min(8, se));
+                            if (nse != _seInterval)
+                            {
+                                _seInterval = nse;
+                                _seAccum = 0f;   // 切换时清掉残留累积
+                            }
+                        }
                     }
                     else if (key.Equals("statusEnabled", StringComparison.OrdinalIgnoreCase))
                     {
