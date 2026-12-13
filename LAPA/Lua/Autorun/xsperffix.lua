@@ -20,15 +20,9 @@ local CFG = {
     -- 独立模式下才生效（兼容模式下自动忽略）
     ManageIntervals    = true,   -- 是否自己设全局更新间隔
     FarCharacterInterval = 3,
-    -- 默认值刻意和 Performance Fix 的配置对齐（4 / 100）。
-    -- 原因：DetectEnv 可能因为加载顺序误判成「没有 PF」，
-    -- 那时 ApplyGlobalIntervals 会把这些值写进引擎。
-    -- 如果我们的值和 PF 不同（原来是 3 / 80，比 PF 的 4 / 100 更激进），
-    -- 误判就会让引擎做更多工作 —— 反而更卡。
-    -- 对齐之后，即使误判也不会比 PF 差。
-    MapEntityInterval    = 4,
-    PoweredInterval      = 1,
-    AccumulatorMaxMs     = 100,
+    MapEntityInterval    = 3,
+    PoweredInterval      = 2,
+    AccumulatorMaxMs     = 80,
 
     -- 战斗判定
     CombatRadius       = 3000,
@@ -50,26 +44,16 @@ local CFG = {
 -- ===================== 运行环境判定 =====================
 local CompatMode = false          -- true = 检测到 Performance Fix
 
-local _detectLogged = nil
-
 local function DetectEnv()
     local ok, present = pcall(function()
         return PerformanceFix ~= nil and PerformanceFix.Config ~= nil
     end)
-    local wasCompat = CompatMode
     CompatMode = ok and present or false
-
-    -- 只在状态变化时打印，避免 think 重试刷屏
-    if _detectLogged ~= CompatMode then
-        _detectLogged = CompatMode
-        if CompatMode then
-            print("[LAPA-Perf] 检测到 Performance Fix，进入兼容模式：不接管间隔与优先级表，只追加战斗参与者")
-        else
-            print("[LAPA-Perf] 未检测到 Performance Fix，进入独立模式：自行管理间隔与优先级")
-        end
+    if CompatMode then
+        print("[LAPA-Perf] 检测到 Performance Fix，进入兼容模式：不接管间隔与优先级表，只追加战斗参与者")
+    else
+        print("[LAPA-Perf] 未检测到 Performance Fix，进入独立模式：自行管理间隔与优先级")
     end
-
-    return (wasCompat ~= CompatMode)   -- 返回是否发生了切换
 end
 
 -- ===================== 全局间隔（仅独立模式）=====================
@@ -235,54 +219,6 @@ Hook.Add("roundStart", "LAPAPerf.round", function()
     ApplyGlobalIntervals()
     -- 兼容模式下延迟更久，确保 Performance Fix 先完成它自己的 SetPriority
     Timer.Wait(function() Rescan() end, CompatMode and 1600 or 800)
-end)
-
--- ===================== 延迟检测 Performance Fix =====================
---
--- 为什么需要：DetectEnv 原来只在 loaded / roundStart 两个时机跑一次。
--- 但 Performance Fix 的 ForcedAutorun 里 performancefix.lua 会报错
---   performancefix.lua:(82,12-99): attempt to index a nil value
--- 初始化被打断，到 loaded 时 PerformanceFix.Config 可能还是 nil。
--- 结果我们误判成「独立模式」，把 PF 设好的 mapEntityUpdateInterval=4
--- 覆盖成自己的值 —— 而原来的值是 3（比 4 更频繁），等于让引擎干更多活。
---
--- 这里用 think 每帧重试，最多 120 次（约 2 秒）。
--- 一旦检测到 PF，立刻把引擎间隔还原成 PF 的配置。
-local _detectRetry = 0
-
-Hook.Add("think", "LAPAPerf.detect", function()
-    if CompatMode then
-        Hook.Remove("think", "LAPAPerf.detect")
-        return
-    end
-
-    _detectRetry = _detectRetry + 1
-    if _detectRetry > 120 then
-        Hook.Remove("think", "LAPAPerf.detect")
-        return
-    end
-
-    if DetectEnv() and CompatMode then
-        -- 刚刚从「独立模式」切到「兼容模式」：把引擎间隔还给 PF
-        pcall(function()
-            local pc = PerformanceFix and PerformanceFix.Config
-            if not pc then return end
-            if pc.clientMapEntityUpdateInterval then
-                Game.mapEntityUpdateInterval = pc.clientMapEntityUpdateInterval
-            end
-            if pc.clientCharacterUpdateInterval then
-                Game.characterUpdateInterval = pc.clientCharacterUpdateInterval
-            end
-            if pc.accumulatorMax then
-                Timer.AccumulatorMax = pc.accumulatorMax / 1000
-            end
-            print(string.format("[LAPA-Perf] 延迟检测到 Performance Fix，已还原它的间隔设置 | mapEntity=%s character=%s accum=%s",
-                tostring(pc.clientMapEntityUpdateInterval),
-                tostring(pc.clientCharacterUpdateInterval),
-                tostring(pc.accumulatorMax)))
-        end)
-        Hook.Remove("think", "LAPAPerf.detect")
-    end
 end)
 
 Hook.Add("think", "LAPAPerf.scheduler", function()
