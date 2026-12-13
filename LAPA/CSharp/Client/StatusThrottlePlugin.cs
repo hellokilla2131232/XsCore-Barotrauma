@@ -680,6 +680,35 @@ namespace LAPA.StatusThrottle
         }
 
         /// <summary>关键设备（反应堆/泵/引擎/照明/门/炮塔等）不参与分散，永远每帧更新。</summary>
+        /// <summary>
+        /// 这个物品是不是正被某个角色拿在手上或穿在身上。
+        ///
+        /// 判断依据：ParentInventory 的 Owner 是不是 Character。
+        /// 这比「有 Holdable 组件」精确得多 —— 后者对潜艇上几百根电线都成立。
+        ///
+        /// 成本：一次属性访问 + 一次类型判断，约 20ns，
+        /// 而且结果被 _itemCriticalById 缓存，每个物品只算一次。
+        /// </summary>
+        private static bool IsHeldByCharacter(Item item)
+        {
+            try
+            {
+                var inv = item.ParentInventory;
+                if (inv == null) return false;
+
+                // CharacterInventory 的 Owner 是 Character
+                var ci = inv as Barotrauma.CharacterInventory;
+                if (ci != null && ci.Owner is Character) return true;
+
+                // 兜底：有些容器属于角色但在别的 Inventory 类型里
+                var owner = inv.Owner;
+                if (owner is Character) return true;
+
+                return false;
+            }
+            catch { return false; }
+        }
+
         private static bool ComputeCriticalItem(Item item)
         {
             try
@@ -697,7 +726,21 @@ namespace LAPA.StatusThrottle
                         string cn = comp.GetType().Name;
 
                         // 可手持（武器、手电、工具、鱼叉…）
-                        if (comp is Barotrauma.Items.Components.Holdable) return true;
+                        //
+                        // 注意：Holdable 组件只表示「这个物品能被拿起来」，
+                        // 不代表它现在正被拿着。潜艇上几百根电线、几十个氧气瓶、
+                        // 一堆弹药和药品全都有 Holdable，如果一律保护，
+                        // 关键设备数量会到 4000 以上，itemSpread 形同虚设
+                        // （实测：bluewire=459, redwire=121, antibleeding1=320…）。
+                        //
+                        // 只有「真的在某个角色身上/手上」的才需要每帧更新 ——
+                        // 那些要跟随手部位置、要推进开火冷却、要实时响应用键。
+                        // 在柜子里、在地上的可手持物品，慢几帧完全看不出来。
+                        if (comp is Barotrauma.Items.Components.Holdable)
+                        {
+                            if (IsHeldByCharacter(item)) return true;
+                            // 不是手持状态 → 继续检查其它组件（可能还有 Weapon/Turret 等）
+                        }
 
                         // 名字里带 Weapon 的（含 internal 的 MeleeWeapon / AbilityRangedWeapon）
                         if (cn.EndsWith("Weapon", StringComparison.Ordinal)) return true;
@@ -2396,6 +2439,25 @@ namespace LAPA.StatusThrottle
         private static string ItemHullSummary()
         {
             if (_itemHullPatched == 0) return "未挂";
+
+            // 关键设备判定缓存每个统计周期清一次（30 秒）。
+            //
+            // 为什么需要：IsHeldByCharacter 依赖 ParentInventory，
+            // 物品从柜子被拿起来时这个值会变。
+            // 不清的话，拿在手上的电线/药品还是「普通物品」，
+            // 会被 itemSpread 节流 → 接线、打针时明显卡顿。
+            //
+            // 成本：65536 个 sbyte 重置（约 30 微秒），
+            // 之后活跃物品各重算一次（每个约 500ns）。
+            // 30 秒一次，可以忽略。
+            try
+            {
+                if (_itemArraysReady)
+                {
+                    for (int i = 0; i < ItemIdSlots; i++) _itemCriticalById[i] = -1;
+                }
+            }
+            catch { }
 
             // 先取快照，再清零 —— 否则下面读到的永远是 0。
             long stackOwners = _stackOwnerUpdates;
