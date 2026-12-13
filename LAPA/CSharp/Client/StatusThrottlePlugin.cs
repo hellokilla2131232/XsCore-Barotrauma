@@ -891,20 +891,47 @@ namespace LAPA.StatusThrottle
                 return;
             }
 
-            // 节流：每 300 帧（约 5 秒）扫一次。
-            // 60 帧太频繁 —— 曾经和 xsperffix 的 Rescan 撞在一起，
-            // 表现为每 1~2 秒卡一下。
-            _lightSweepTick++;
-            if (_lightSweepTick < 300) return;
-            _lightSweepTick = 0;
+            // 不再是固定的 300 帧（约 6 秒）周期扫描 —— 那个周期和实测的
+            // 500ms 大卡间隔完全吻合（日志里 02:53:27/33/39/45/51/57 每 6 秒一次）。
+            //
+            // 扫描一次要遍历 7000+ 个物品、每个调 GetComponent<LightComponent>()，
+            // 还要在循环体内进出 try-catch，成本远超预期。
+            //
+            // 改成：
+            //   · 开关刚变化时立刻扫一次（_lightSweepForce）
+            //   · 之后每 1800 帧（约 30~40 秒）兜底扫一次，
+            //     只为处理「扫描开始之后才被创建的物品」
+            //   · 兜底扫描分批：每次只处理 800 个物品，避免单帧爆掉
+            if (_lightSweepForce != 0)
+            {
+                _lightSweepForce = 0;
+                _lightSweepTick = 0;
+                _lightScanStart = 0;
+            }
+            else
+            {
+                _lightSweepTick++;
+                if (_lightSweepTick < 1800) return;
+                _lightSweepTick = 0;
+                _lightScanStart = 0;
+            }
 
             try
             {
                 var list = Item.ItemList;
                 if (list == null) return;
 
+                // 分批：每次最多处理 800 个物品，处理完把 _lightScanStart
+                // 往后推，下一次（30 秒后）接着往后扫。
+                // 一批 800 个的成本大约 0.2~0.5ms，不会造成可见卡顿。
+                const int BatchSize = 800;
+                int start = _lightScanStart;
+                if (start < 0 || start >= list.Count) start = 0;
+
+                int end = Math.Min(start + BatchSize, list.Count);
+
                 int changed = 0;
-                for (int i = 0; i < list.Count; i++)
+                for (int i = start; i < end; i++)
                 {
                     var it = list[i];
                     if (it == null || it.Removed) continue;
@@ -940,10 +967,13 @@ namespace LAPA.StatusThrottle
                     catch { }
                 }
 
+                _lightScanStart = (end >= list.Count) ? 0 : end;
+
                 if (changed > 0)
                 {
                     _lightRevertPending = 1;   // 有改动 → 关开关时要做还原
-                    Diag("光源优化 | 本次改动 " + changed + " 个 LightComponent");
+                    Diag(string.Format("光源优化 | 本次改动 {0} 个 LightComponent（扫描 {1}~{2}/{3}）",
+                        changed, start, end, list.Count));
                 }
             }
             catch { }
@@ -1381,6 +1411,8 @@ namespace LAPA.StatusThrottle
         private static byte[] _lightOrigBehindById;
         private static int _lightRevertPending;    // >0 表示需要执行一次全量还原
         private static int _lightSweepTick;       // 扫描节流计数（不要每帧全遍历）
+        private static int _lightSweepForce;      // 1 = 开关刚变化，立刻扫一次
+        private static int _lightScanStart;       // 分批扫描的游标
 
         // ---------- 图形设置运行时调整 ----------
         //
@@ -3504,12 +3536,30 @@ namespace LAPA.StatusThrottle
                     else if (key.Equals("lightShadowOff", StringComparison.OrdinalIgnoreCase))
                     {
                         int v;
-                        if (int.TryParse(val, out v)) _lightShadowOff = (v == 0) ? 0 : 1;
+                        if (int.TryParse(val, out v))
+                        {
+                            int nv = (v == 0) ? 0 : 1;
+                            if (nv != _lightShadowOff)
+                            {
+                                _lightShadowOff = nv;
+                                _lightSweepForce = 1;   // 立刻扫一次，别等 30 秒
+                                _lightSweepTick = 0;
+                            }
+                        }
                     }
                     else if (key.Equals("lightBehindOff", StringComparison.OrdinalIgnoreCase))
                     {
                         int v;
-                        if (int.TryParse(val, out v)) _lightBehindOff = (v == 0) ? 0 : 1;
+                        if (int.TryParse(val, out v))
+                        {
+                            int nv = (v == 0) ? 0 : 1;
+                            if (nv != _lightBehindOff)
+                            {
+                                _lightBehindOff = nv;
+                                _lightSweepForce = 1;
+                                _lightSweepTick = 0;
+                            }
+                        }
                     }
                     else if (key.Equals("visibleLightLimit", StringComparison.OrdinalIgnoreCase))
                     {
@@ -3588,7 +3638,12 @@ namespace LAPA.StatusThrottle
         /// <summary>每 5 秒检查一次配置文件是否被改过，变了就重载（AILod 也是这个节奏）。</summary>
         private static void CheckCfgReload(float now)
         {
-            if (now - _lastCfgCheck < 5f) return;
+            // 原来是 5 秒。每 5 秒两次文件系统调用（File.Exists + GetLastWriteTime），
+            // 在机械硬盘或开了实时防护的机器上，单次可能几十 ms。
+            // 日志里卡顿间隔集中在 1~2 秒，5 秒周期虽然对不上主因，
+            // 但它和 SweepLights（6 秒）、Rescan（1.2 秒）叠加会形成复合负载。
+            // 改成 20 秒：面板改完最多等 20 秒生效，可以接受。
+            if (now - _lastCfgCheck < 20f) return;
             _lastCfgCheck = now;
 
             try
