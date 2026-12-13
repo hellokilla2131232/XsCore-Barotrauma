@@ -3660,26 +3660,13 @@ namespace LAPA.StatusThrottle
                 _itemSpread, _itemSpreadAccum != 0 ? "累积" : "不累积",
                 accumCount, bucketCount, critCount, _itemArraysReady));
 
-            // 关键设备判定缓存每个统计周期清一次（30 秒）。
-            //
-            // 为什么需要：IsHeldByCharacter 依赖 ParentInventory，
-            // 物品从柜子被拿起来时这个值会变。
-            // 不清的话，拿在手上的电线/药品还是「普通物品」，
-            // 会被 itemSpread 节流 → 接线、打针时明显卡顿。
-            //
-            // 位置很关键：必须在上面统计完 critCount 之后再清，
-            // 否则这一行永远打印 0（之前就踩过一次，清了才统计）。
-            try
-            {
-                if (_itemArraysReady)
-                {
-                    for (int i = 0; i < ItemIdSlots; i++) _itemCriticalById[i] = -1;
-                }
-            }
-            catch { }
-
             // 关键设备的类型分布：为什么会有几千个被判定为「关键」
-            if (critCount > 0)
+            //
+            // 注意条件不能写 critCount > 0：critCount 是本周期统计值，
+            // 如果恰好这一周期没有新物品进入判定，它就是 0，
+            // 但缓存里其实还存着上一个周期的判定结果 —— 那样就漏打了。
+            // 直接看 _itemArraysReady 就行。
+            if (_itemArraysReady)
             {
                 var critTypes = new Dictionary<string, int>();
                 var itemList = Item.ItemList;
@@ -3713,6 +3700,25 @@ namespace LAPA.StatusThrottle
                 }
                 Diag2(sb2.ToString());
             }
+
+            // 关键设备判定缓存每个统计周期清一次（30 秒）。
+            //
+            // 为什么需要：IsHeldByCharacter 依赖 ParentInventory，
+            // 物品从柜子被拿起来时这个值会变。
+            // 不清的话，拿在手上的电线/药品还是「普通物品」，
+            // 会被 itemSpread 节流 → 接线、打针时明显卡顿。
+            //
+            // 位置：必须在 critCount 统计和 TOP10 输出都完成之后。
+            // 这个坑踩了三次（前两次分别是 _nextAdds 和 ItemHullSummary），
+            // 统一规则：取快照 → 打印 → 清零。
+            try
+            {
+                if (_itemArraysReady)
+                {
+                    for (int i = 0; i < ItemIdSlots; i++) _itemCriticalById[i] = -1;
+                }
+            }
+            catch { }
 
             // 诊断：被跳过最多的 20 个物品
             if (_skipStats.Count > 0)
