@@ -676,10 +676,64 @@ namespace LAPA.StatusThrottle
             _itemCriticalById = new sbyte[ItemIdSlots];
             for (int i = 0; i < ItemIdSlots; i++) _itemCriticalById[i] = -1;
             _profiledById = new bool[ItemIdSlots];
+            _lightDoneById = new bool[ItemIdSlots];
             _itemArraysReady = true;
         }
 
         /// <summary>关键设备（反应堆/泵/引擎/照明/门/炮塔等）不参与分散，永远每帧更新。</summary>
+        /// <summary>
+        /// 增量处理光源渲染开关。
+        ///
+        /// 用 _lightDoneById 标记，每个物品只处理一次 ——
+        /// 这样每帧扫全部物品也不会重复调 GetComponent。
+        /// 新生成的物品（潜艇刷新、玩家掉落）会在下一帧被处理到。
+        /// </summary>
+        private static void SweepLights()
+        {
+            if (_lightShadowOff == 0 && _lightBehindOff == 0) return;
+            if (!_itemArraysReady || _lightDoneById == null) return;
+
+            try
+            {
+                var list = Item.ItemList;
+                if (list == null) return;
+
+                int changed = 0;
+                for (int i = 0; i < list.Count; i++)
+                {
+                    var it = list[i];
+                    if (it == null || it.Removed) continue;
+
+                    int iid = it.ID;
+                    if (iid < 0 || iid >= ItemIdSlots) continue;
+                    if (_lightDoneById[iid]) continue;      // 处理过了
+
+                    _lightDoneById[iid] = true;
+
+                    try
+                    {
+                        var lc = it.GetComponent<Barotrauma.Items.Components.LightComponent>();
+                        if (lc == null) continue;
+
+                        if (_lightShadowOff != 0 && lc.CastShadows)
+                        {
+                            lc.CastShadows = false;
+                            changed++;
+                        }
+                        if (_lightBehindOff != 0 && lc.DrawBehindSubs)
+                        {
+                            lc.DrawBehindSubs = false;
+                            changed++;
+                        }
+                    }
+                    catch { }
+                }
+
+                if (changed > 0) Diag("光源优化 | 本次改动 " + changed + " 个 LightComponent");
+            }
+            catch { }
+        }
+
         /// <summary>
         /// MeleeWeapon 组件到底是不是「真武器」。
         ///
@@ -1047,6 +1101,25 @@ namespace LAPA.StatusThrottle
         //
         // 用累积模式保证逻辑等价：跳过时把 deltaTime 攒着，轮到时一次性补上。
         private static int _seInterval = 0;             // 0/1 = 关闭；N = 每 N 帧一次
+
+        // ---------- 光源渲染优化 ----------
+        //
+        // Performance Fix 有同名开关（disableShadowCastingLights / disableDrawBehindSubsLights），
+        // 但它那两个开关的 Lua 实现是崩的：
+        //     local light = v.GetComponentString("LightComponent")
+        //     light.CastShadows = false
+        // GetComponentString 返回的是 ItemComponent 基类代理，派生类属性取不到 nil，
+        // 赋值就抛 attempt to index a nil value，整个 performancefix.lua 加载失败。
+        // 它默认值是 false，所以从来没人踩到这个坑。
+        //
+        // 我们用 C# 直接操作：LightComponent 是 public 类，
+        // CastShadows / DrawBehindSubs 都是 public 属性，可以直接写。
+        //
+        // 注意：这两个只影响渲染层（阴影贴图、从外围看内部灯光），
+        // 不改变 LightComponent.Flicker，所以 SAFS 夜视下的灯光闪烁行为不受影响。
+        private static int _lightShadowOff = 0;   // 1 = 关闭阴影投射
+        private static int _lightBehindOff = 0;   // 1 = 关闭潜艇背光
+        private static bool[] _lightDoneById;     // 已处理标记，避免重复扫
         private static float _seAccum;
         private static long _seRun, _seSkip;
 
@@ -3120,6 +3193,16 @@ namespace LAPA.StatusThrottle
                             }
                         }
                     }
+                    else if (key.Equals("lightShadowOff", StringComparison.OrdinalIgnoreCase))
+                    {
+                        int v;
+                        if (int.TryParse(val, out v)) _lightShadowOff = (v == 0) ? 0 : 1;
+                    }
+                    else if (key.Equals("lightBehindOff", StringComparison.OrdinalIgnoreCase))
+                    {
+                        int v;
+                        if (int.TryParse(val, out v)) _lightBehindOff = (v == 0) ? 0 : 1;
+                    }
                     else if (key.Equals("statusEnabled", StringComparison.OrdinalIgnoreCase))
                     {
                         bool b;
@@ -3664,6 +3747,7 @@ namespace LAPA.StatusThrottle
             {
                 float now = (float)_clock.Elapsed.TotalSeconds;
                 CheckCfgReload(now);
+                SweepLights();
                 if (now - _lastStatsAt > 30f)
                 {
                     _lastStatsAt = now;

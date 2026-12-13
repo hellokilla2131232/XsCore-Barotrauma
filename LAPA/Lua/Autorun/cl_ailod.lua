@@ -69,6 +69,8 @@ local defaults = {
     diag           = 0,       -- 诊断等级 0=关(默认，不写任何日志文件) 1=基础 2=全量
     applyInterval  = 3,       -- Character.ApplyStatusEffects 帧节流：0/1=关 N=每N帧一次
     seInterval     = 0,       -- StatusEffect.UpdateAll 帧节流：0/1=关 N=每N帧一次
+    lightShadowOff = 0,       -- 1=关闭光源的阴影投射（只影响渲染，不影响灯光闪烁）
+    lightBehindOff = 0,       -- 1=关闭潜艇背光渲染（只影响外围视角）
     projInterval  = 2,       -- Character.UpdateProjSpecific 帧节流：0/1=关 N=每N帧
     cacheItemComponent = 0,    -- 1=缓存 Item.GetComponent<T> 结果
     cacheActiveEffect  = 0,    -- 1=缓存 Affliction.GetActiveEffect 档位
@@ -248,7 +250,7 @@ local function SaveCfg()
     local order = {
         "farRadius", "idleInterval", "enabled", "combatAuto", "statusMode",
         "targetInterval", "itemsCacheTtl", "behaviorExempt", "payloadExempt",
-        "itemSpread", "itemSpreadAccum", "modAttrib", "diag", "applyInterval", "projInterval", "seInterval", "cacheItemComponent", "cacheActiveEffect", "cacheHulls", "cachePlayerDist", "playerDistFrames",
+        "itemSpread", "itemSpreadAccum", "modAttrib", "diag", "applyInterval", "projInterval", "seInterval", "lightShadowOff", "lightBehindOff", "cacheItemComponent", "cacheActiveEffect", "cacheHulls", "cachePlayerDist", "playerDistFrames",
     }
     for _, k in ipairs(order) do
         if cfg[k] ~= nil then
