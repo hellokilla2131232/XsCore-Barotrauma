@@ -682,6 +682,94 @@ namespace LAPA.StatusThrottle
 
         /// <summary>关键设备（反应堆/泵/引擎/照明/门/炮塔等）不参与分散，永远每帧更新。</summary>
         /// <summary>
+        /// 反射拿 GraphicsSettings 实例和两个字段。
+        ///
+        /// 路径：GameSettings.currentConfig（Config 是 internal）
+        ///        .Graphics（GraphicsSettings，internal）
+        /// 全程反射，缓存 FieldInfo。
+        /// </summary>
+        private static void ResolveGraphicsSettings()
+        {
+            if (_gsResolved) return;
+            _gsResolved = true;
+
+            try
+            {
+                const System.Reflection.BindingFlags F =
+                    System.Reflection.BindingFlags.Public |
+                    System.Reflection.BindingFlags.NonPublic |
+                    System.Reflection.BindingFlags.Instance |
+                    System.Reflection.BindingFlags.Static;
+
+                var gsType = typeof(Barotrauma.GameSettings);
+                var fCur = gsType.GetField("currentConfig", F);
+                if (fCur == null) { Diag("图形设置 | 没找到 currentConfig"); return; }
+
+                object cfgObj = fCur.IsStatic
+                    ? fCur.GetValue(null)
+                    : fCur.GetValue(Barotrauma.GameMain.GameSession);   // 实例字段时的兜底
+                if (cfgObj == null) { Diag("图形设置 | currentConfig 为 null"); return; }
+
+                var fGfx = cfgObj.GetType().GetField("Graphics", F);
+                if (fGfx == null) { Diag("图形设置 | 没找到 Graphics 字段"); return; }
+
+                _gsGraphics = fGfx.GetValue(cfgObj);
+                if (_gsGraphics == null) { Diag("图形设置 | Graphics 为 null"); return; }
+
+                var tGfx = _gsGraphics.GetType();
+                _fVisibleLightLimit = tGfx.GetField("VisibleLightLimit", F);
+                _fParticleLimit = tGfx.GetField("ParticleLimit", F);
+
+                Diag(string.Format("图形设置 | 接入成功 | 光源上限字段={0} 粒子上限字段={1}",
+                    _fVisibleLightLimit != null, _fParticleLimit != null));
+            }
+            catch (Exception ex) { Diag("图形设置 | 异常: " + ex.Message); }
+        }
+
+        /// <summary>
+        /// 应用图形设置（只在配置项非 0 且值确实不同时才写）。
+        /// VisibleLightLimit / ParticleLimit 都是每帧被读的，改了立刻生效。
+        /// </summary>
+        private static void ApplyGraphicsTweaks()
+        {
+            if (!_gsResolved) ResolveGraphicsSettings();
+            if (_gsGraphics == null) return;
+
+            try
+            {
+                bool changed = false;
+
+                if (_visibleLightLimitSet > 0 && _fVisibleLightLimit != null)
+                {
+                    int cur = (int)_fVisibleLightLimit.GetValue(_gsGraphics);
+                    if (cur != _visibleLightLimitSet)
+                    {
+                        _fVisibleLightLimit.SetValue(_gsGraphics, _visibleLightLimitSet);
+                        changed = true;
+                    }
+                }
+
+                if (_particleLimitSet > 0 && _fParticleLimit != null)
+                {
+                    int cur2 = (int)_fParticleLimit.GetValue(_gsGraphics);
+                    if (cur2 != _particleLimitSet)
+                    {
+                        _fParticleLimit.SetValue(_gsGraphics, _particleLimitSet);
+                        changed = true;
+                    }
+                }
+
+                if (changed)
+                {
+                    _gsApplied++;
+                    Diag(string.Format("图形设置 | 已应用 光源上限={0} 粒子上限={1}（第 {2} 次）",
+                        _visibleLightLimitSet, _particleLimitSet, _gsApplied));
+                }
+            }
+            catch { }
+        }
+
+        /// <summary>
         /// 增量处理光源渲染开关。
         ///
         /// 用 _lightDoneById 标记，每个物品只处理一次 ——
@@ -1129,6 +1217,25 @@ namespace LAPA.StatusThrottle
         private static int _lightBehindOff = 0;   // 1 = 关闭潜艇背光
         private static bool[] _lightDoneById;     // 已处理标记，避免重复扫
         private static int _lightSweepTick;       // 扫描节流计数（不要每帧全遍历）
+
+        // ---------- 图形设置运行时调整 ----------
+        //
+        // GraphicsSettings 是可调的：
+        //   VisibleLightLimit  参与光照贴图计算的光源上限（每帧读，改了立刻生效）
+        //   ParticleLimit      粒子总数上限（ParticleManager.Update 每帧读）
+        //   LightMapScale      光照贴图分辨率倍数（LightManager.CreateRenderTargets
+        //                      只在初始化时读 —— 运行时改会让 RenderTarget 尺寸
+        //                      不匹配，所以这个必须写进 config_player.xml 重启生效）
+        //
+        // 0 = 不干预，保持游戏自己的设置。
+        private static int _visibleLightLimitSet = 0;
+        private static int _particleLimitSet = 0;
+
+        private static object _gsGraphics;        // GraphicsSettings 实例（反射拿到）
+        private static System.Reflection.FieldInfo _fVisibleLightLimit;
+        private static System.Reflection.FieldInfo _fParticleLimit;
+        private static bool _gsResolved;
+        private static long _gsApplied;           // 已应用的次数（诊断）
         private static float _seAccum;
         private static long _seRun, _seSkip;
 
@@ -3212,6 +3319,18 @@ namespace LAPA.StatusThrottle
                         int v;
                         if (int.TryParse(val, out v)) _lightBehindOff = (v == 0) ? 0 : 1;
                     }
+                    else if (key.Equals("visibleLightLimit", StringComparison.OrdinalIgnoreCase))
+                    {
+                        // 0 = 不干预；16~512 = 参与光照贴图计算的光源上限
+                        int v;
+                        if (int.TryParse(val, out v)) _visibleLightLimitSet = (v <= 0) ? 0 : Math.Min(512, v);
+                    }
+                    else if (key.Equals("particleLimit", StringComparison.OrdinalIgnoreCase))
+                    {
+                        // 0 = 不干预；16~5000 = 粒子总数上限
+                        int v;
+                        if (int.TryParse(val, out v)) _particleLimitSet = (v <= 0) ? 0 : Math.Min(5000, v);
+                    }
                     else if (key.Equals("statusEnabled", StringComparison.OrdinalIgnoreCase))
                     {
                         bool b;
@@ -3756,6 +3875,7 @@ namespace LAPA.StatusThrottle
             {
                 float now = (float)_clock.Elapsed.TotalSeconds;
                 CheckCfgReload(now);
+                ApplyGraphicsTweaks();
                 SweepLights();
                 if (now - _lastStatsAt > 30f)
                 {

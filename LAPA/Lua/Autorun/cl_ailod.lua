@@ -71,6 +71,8 @@ local defaults = {
     seInterval     = 0,       -- StatusEffect.UpdateAll 帧节流：0/1=关 N=每N帧一次
     lightShadowOff = 0,       -- 1=关闭光源的阴影投射（只影响渲染，不影响灯光闪烁）
     lightBehindOff = 0,       -- 1=关闭潜艇背光渲染（只影响外围视角）
+    visibleLightLimit = 0,    -- 0=不干预 16~512=参与光照贴图的光源上限
+    particleLimit = 0,        -- 0=不干预 16~5000=粒子总数上限
     projInterval  = 2,       -- Character.UpdateProjSpecific 帧节流：0/1=关 N=每N帧
     cacheItemComponent = 0,    -- 1=缓存 Item.GetComponent<T> 结果
     cacheActiveEffect  = 0,    -- 1=缓存 Affliction.GetActiveEffect 档位
@@ -250,7 +252,7 @@ local function SaveCfg()
     local order = {
         "farRadius", "idleInterval", "enabled", "combatAuto", "statusMode",
         "targetInterval", "itemsCacheTtl", "behaviorExempt", "payloadExempt",
-        "itemSpread", "itemSpreadAccum", "modAttrib", "diag", "applyInterval", "projInterval", "seInterval", "lightShadowOff", "lightBehindOff", "cacheItemComponent", "cacheActiveEffect", "cacheHulls", "cachePlayerDist", "playerDistFrames",
+        "itemSpread", "itemSpreadAccum", "modAttrib", "diag", "applyInterval", "projInterval", "seInterval", "lightShadowOff", "lightBehindOff", "visibleLightLimit", "particleLimit", "cacheItemComponent", "cacheActiveEffect", "cacheHulls", "cachePlayerDist", "playerDistFrames",
     }
     for _, k in ipairs(order) do
         if cfg[k] ~= nil then
@@ -681,6 +683,60 @@ local function BuildAdvancedPanel()
         end
         isSlider = easySettings.Slider(content, 0, 8, function (v) ApplyIs(v, true) end, cfg.itemSpread or 0)
         isLabel = T(IsText(cfg.itemSpread or 0), 0.03)
+
+        -------------------------------------------------------------
+        -- 光源渲染开关
+        -------------------------------------------------------------
+        T("光源渲染 —— 只在画面偏暗/卡顿时调整", 0.04)
+
+        MiniTick("关闭光源阴影投射 —— 画面会变亮、光影变平，但 Draw 大幅下降", function (state)
+            cfg.lightShadowOff = state and 1 or 0
+            SaveCfg()
+        end, (cfg.lightShadowOff or 0) ~= 0)
+
+        MiniTick("关闭潜艇背光渲染 —— 从潜艇外部看不到内部灯光", function (state)
+            cfg.lightBehindOff = state and 1 or 0
+            SaveCfg()
+        end, (cfg.lightBehindOff or 0) ~= 0)
+
+        T("      两项都不改变灯光本身的亮度计算，SAFS 夜视下的闪烁行为不受影响", 0.03)
+
+        -------------------------------------------------------------
+        -- 图形引擎上限
+        -------------------------------------------------------------
+        T("图形引擎上限 —— 降低这些才真正减少 GPU 每帧的工作量", 0.04)
+
+        local vlSlider, vlLabel
+        local function VlText(v)
+            if v <= 0 then return "当前 不干预（用游戏自己的设置）" end
+            return string.format("当前 %d 个  │  范围 0~256  │  建议 64~128  │  参与光照贴图计算的光源数", v)
+        end
+        local function ApplyVl(v, fromSlider)
+            v = Clamp(math.floor((tonumber(v) or 0) + 0.5), 0, 256)
+            cfg.visibleLightLimit = v
+            if not fromSlider and vlSlider then vlSlider.BarScrollValue = v end
+            if vlLabel then pcall(function() vlLabel.Text = VlText(v) end) end
+            SaveCfg()
+        end
+        vlSlider = easySettings.Slider(content, 0, 256, function (v) ApplyVl(v, true) end, cfg.visibleLightLimit or 0)
+        vlLabel = T(VlText(cfg.visibleLightLimit or 0), 0.03)
+
+        local plSlider, plLabel
+        local function PlText(v)
+            if v <= 0 then return "当前 不干预" end
+            return string.format("当前 %d 个  │  范围 0~2000  │  建议 300~600  │  粒子总数上限", v)
+        end
+        local function ApplyPl(v, fromSlider)
+            v = Clamp(math.floor((tonumber(v) or 0) + 0.5), 0, 2000)
+            cfg.particleLimit = v
+            if not fromSlider and plSlider then plSlider.BarScrollValue = v end
+            if plLabel then pcall(function() plLabel.Text = PlText(v) end) end
+            SaveCfg()
+        end
+        plSlider = easySettings.Slider(content, 0, 2000, function (v) ApplyPl(v, true) end, cfg.particleLimit or 0)
+        plLabel = T(PlText(cfg.particleLimit or 0), 0.03)
+
+        T("      改了立刻生效（这两个值引擎每帧都读），不用重启", 0.03)
 
         -------------------------------------------------------------
         -- 距离缓存
