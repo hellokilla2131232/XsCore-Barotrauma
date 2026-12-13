@@ -343,6 +343,19 @@ namespace LAPA.StatusThrottle
         private static string _cfgPath;
         private static DateTime _cfgWriteTime = DateTime.MinValue;
         private static float _lastCfgCheck;
+
+        // ---------- 配置热重载：改用 FileSystemWatcher ----------
+        //
+        // 原来每 5 秒轮询 File.Exists + GetLastWriteTime。
+        // 上一版为了减少磁盘 IO 拉长到 20 秒，代价是面板改完要等 20 秒才生效。
+        //
+        // 正确做法是去掉轮询：监听文件所在目录，有写入事件就置脏标记，
+        // Maintain 里看到标记立刻重载。零轮询开销，生效延迟约 300ms。
+        //
+        // 保留一个 60 秒的兜底检查，防止 watcher 在某些环境失效。
+        private static FileSystemWatcher _cfgWatcher;
+        private static volatile int _cfgDirty;
+        private static float _cfgDirtyAt;
         private static float _lastStatsAt;
 
         public void Initialize()
@@ -364,6 +377,7 @@ namespace LAPA.StatusThrottle
         {
             ResolveDiagPath();
             LoadConfig();
+            StartCfgWatcher();
             PatchAll();
             PatchNearby();
             PatchAffliction();
@@ -3636,28 +3650,83 @@ namespace LAPA.StatusThrottle
         }
 
         /// <summary>每 5 秒检查一次配置文件是否被改过，变了就重载（AILod 也是这个节奏）。</summary>
+        /// <summary>
+        /// 启动配置文件监视器。事件回调只置脏标记，真正的重载在主线程的 Maintain 里做，
+        /// 避免在 watcher 的工作线程上碰游戏状态。
+        /// </summary>
+        private static void StartCfgWatcher()
+        {
+            if (_cfgWatcher != null) return;
+            if (string.IsNullOrEmpty(_cfgPath)) return;
+
+            try
+            {
+                string dir = Path.GetDirectoryName(_cfgPath);
+                string file = Path.GetFileName(_cfgPath);
+                if (string.IsNullOrEmpty(dir) || !Directory.Exists(dir)) return;
+
+                _cfgWatcher = new FileSystemWatcher(dir, file);
+                _cfgWatcher.NotifyFilter = NotifyFilters.LastWrite | NotifyFilters.Size | NotifyFilters.FileName;
+                _cfgWatcher.EnableRaisingEvents = true;
+
+                FileSystemEventHandler onChange = delegate (object s, FileSystemEventArgs e)
+                {
+                    _cfgDirty = 1;
+                    try { _cfgDirtyAt = (float)_clock.Elapsed.TotalSeconds; } catch { }
+                };
+
+                _cfgWatcher.Changed += onChange;
+                _cfgWatcher.Created += onChange;
+
+                Diag("配置监视 | 已启动 FileSystemWatcher → " + _cfgPath);
+            }
+            catch (Exception e)
+            {
+                Diag("配置监视 | 启动失败（回退到轮询）: " + e.Message);
+                _cfgWatcher = null;
+            }
+        }
+
         private static void CheckCfgReload(float now)
         {
-            // 原来是 5 秒。每 5 秒两次文件系统调用（File.Exists + GetLastWriteTime），
-            // 在机械硬盘或开了实时防护的机器上，单次可能几十 ms。
-            // 日志里卡顿间隔集中在 1~2 秒，5 秒周期虽然对不上主因，
-            // 但它和 SweepLights（6 秒）、Rescan（1.2 秒）叠加会形成复合负载。
-            // 改成 20 秒：面板改完最多等 20 秒生效，可以接受。
-            if (now - _lastCfgCheck < 20f) return;
-            _lastCfgCheck = now;
+            // 快路径：FileSystemWatcher 报过变化 → 等 300ms 防抖后立刻重载。
+            // 300ms 是因为 Lua 的 SaveCfg 可能分两次写（先 truncate 再写内容），
+            // 太早读会读到空文件。
+            if (_cfgDirty != 0 && (now - _cfgDirtyAt) >= 0.3f)
+            {
+                _cfgDirty = 0;
+                _lastCfgCheck = now;
+                ReloadCfgNow("watcher");
+                return;
+            }
 
+            // 慢路径：兜底轮询，60 秒一次。
+            // watcher 正常工作时这条永不触发；某些环境（网络盘、被安全软件
+            // 拦截事件）watcher 可能收不到事件，靠它保底。
+            if (now - _lastCfgCheck < 60f) return;
+            _lastCfgCheck = now;
+            ReloadCfgNow("poll");
+        }
+
+        /// <summary>
+        /// 真正执行重载。两条路径（watcher / 轮询）共用。
+        /// </summary>
+        private static void ReloadCfgNow(string source)
+        {
             try
             {
                 if (string.IsNullOrEmpty(_cfgPath) || !File.Exists(_cfgPath)) return;
                 DateTime wt = File.GetLastWriteTime(_cfgPath);
                 if (wt == _cfgWriteTime) return;
 
+                _cfgWriteTime = wt;
+
                 int oldMode = _mode;
                 LoadConfig();
+                Diag(string.Format("配置热重载 | 来源={0} | 模式 {1} -> {2}",
+                    source, oldMode, _mode));
                 if (oldMode != _mode)
                 {
-                    Diag(string.Format("配置热重载 | 模式 {0}({1}) -> {2}({3})",
-                        "?", oldMode, ModeName(), _mode));
                     LuaCsLogger.Log(string.Format(
                         "[LAPA-StatusThrottle] 配置已重载 | 模式={0}({1}) | 阈值={2:F2}s | 节流={3:F2}s",
                         ModeName(), _mode, _minRespect, _throttle));
