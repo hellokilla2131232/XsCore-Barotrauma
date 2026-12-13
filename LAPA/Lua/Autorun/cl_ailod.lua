@@ -159,6 +159,18 @@ local function PushToCs()
     pcall(function() AILodCs.SetIdleInterval(cfg.idleInterval) end)
 end
 
+-- GUIComponent.ComponentState 用到的静态类。
+-- 00_easysettings.lua 里虽然有一份，但那是 local 的，跨文件取不到 ——
+-- 之前 PF 在的时候可能蹭到了它创建的全局，PF 卸载后就 nil 了，
+-- 点勾选框直接报 "attempt to index a nil value"。
+-- 这里自己建一份，失败也不影响（下面用 pcall 兜底）。
+local GUIComponent = nil
+pcall(function()
+    if LuaUserData ~= nil and LuaUserData.CreateStatic ~= nil then
+        GUIComponent = LuaUserData.CreateStatic("Barotrauma.GUIComponent")
+    end
+end)
+
 local function Clamp(v, mn, mx)
     if v < mn then return mn end
     if v > mx then return mx end
@@ -537,7 +549,21 @@ local function BuildAdvancedPanel()
             local tb = GUI.TickBox(GUI.RectTransform(Vector2(1, 0.10), rt), text)
             tb.Selected = state
             tb.OnSelected = function ()
-                cb(tb.State == GUIComponent.ComponentState.Selected)
+                -- 三种取值方式依次降级，任何一条能用就行：
+                --   1) GUIComponent.ComponentState.Selected（需要那个静态类）
+                --   2) tb.Selected（TickBox 自己的布尔属性）
+                --   3) 反推（当作刚被翻转）
+                local sel = nil
+                pcall(function()
+                    if GUIComponent ~= nil then
+                        sel = (tb.State == GUIComponent.ComponentState.Selected)
+                    end
+                end)
+                if sel == nil then
+                    pcall(function() sel = (tb.Selected == true) end)
+                end
+                if sel == nil then sel = false end
+                cb(sel)
             end
             return tb
         end

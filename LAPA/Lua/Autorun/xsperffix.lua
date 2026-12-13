@@ -31,7 +31,10 @@ local CFG = {
     CombatMinOthers    = 2,
 
     -- 调度
-    RescanIntervalMs   = 500,
+    -- 原来是 500ms。日志显示卡顿间隔集中在 1~2 秒，是这里和
+    -- C# 侧的 SweepLights 撞在一起。战斗状态变化 1.2 秒才响应一次
+    -- 完全够用（AI 的降频本来就在 0.35 秒量级）。
+    RescanIntervalMs   = 1200,
 
     -- 兼容模式下是否也提升手持物（默认开，开销很小）
     BoostItemsInCombat = true,
@@ -177,14 +180,31 @@ local lastScan = -1
 local p0Count = 0
 local modeTag = "?"
 
+local rescanCount = 0
+
 local function Rescan()
     if not CFG.Enabled then return end
 
     local players = GetPlayers()
     local zone = FindCombatZones(players)
 
-    -- ★ 关键：兼容模式下绝不清空（Performance Fix 的调度会保留，我们只追加）
-    if not CompatMode then
+    -- 兼容模式下绝不清空（Performance Fix 的调度会保留，我们只追加）。
+    --
+    -- 独立模式下原来是每轮都清空重建。Game.ClearPriorityItem() 会把
+    -- LuaCs 内部的 HashSet 整个清掉，然后下面再逐个 AddPriorityItem 加回来，
+    -- 反复重建哈希表是实打实的开销，而且和 C# 侧 SweepLights 撞在一起，
+    -- 实测表现为每 1~2 秒卡一下。
+    --
+    -- 改成计数驱动：每 4 轮（约 4.8 秒）全量重建一次，其余轮次只增量追加。
+    --
+    -- 全量重建的作用是清理「已经离开战斗 / 已经死掉 / 已经被删除」的条目，
+    -- 因为 AddPriorityItem 是幂等去重，不清的话旧的永远不会消失。
+    --
+    -- 但不能每轮都清：ClearPriorityItem 会把 LuaCs 内部的 HashSet 整个清掉，
+    -- 然后下面再逐个加回来，反复重建哈希表是实打实的开销。
+    rescanCount = (rescanCount or 0) + 1
+    local needRebuild = (rescanCount % 4 == 1)
+    if needRebuild and not CompatMode then
         pcall(function() Game.ClearPriorityCharacter() end)
         pcall(function() Game.ClearPriorityItem() end)
     end

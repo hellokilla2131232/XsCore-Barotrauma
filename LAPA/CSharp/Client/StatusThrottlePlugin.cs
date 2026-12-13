@@ -785,8 +785,11 @@ namespace LAPA.StatusThrottle
             // （7000+ 个物品），虽然是给已处理的打标记跳过，
             // 但循环本身每帧都要跑 7000 次 —— 实测卡顿从 27 次涨到 221 次。
             // 改成每 60 帧（约 1 秒）扫一次，新物品最多延迟 1 秒生效，完全够用。
+            // 60 帧（约 1 秒）太频繁了：日志显示卡顿间隔集中在 1~2 秒，
+            // 就是这个扫描和 xsperffix 的 Rescan 撞在一起造成的。
+            // 光源开关只需要设一次，新物品延迟 5 秒生效完全无感。
             _lightSweepTick++;
-            if (_lightSweepTick < 60) return;
+            if (_lightSweepTick < 300) return;
             _lightSweepTick = 0;
 
             try
