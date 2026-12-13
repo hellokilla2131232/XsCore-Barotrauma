@@ -548,22 +548,30 @@ local function BuildAdvancedPanel()
         local function MiniTick(text, cb, state)
             local tb = GUI.TickBox(GUI.RectTransform(Vector2(1, 0.10), rt), text)
             tb.Selected = state
+
+            -- 用闭包变量自己维护勾选状态，完全不读 GUI 的东西。
+            --
+            -- 背景：原来的写法是
+            --     cb(tb.State == GUIComponent.ComponentState.Selected)
+            -- 它依赖两个外部条件：
+            --   1) GUIComponent 这个静态类 —— 只在 00_easysettings.lua 里
+            --      以 local 声明过，跨文件取不到。PF 在的时候可能蹭到了
+            --      别的 mod 建的全局，PF 卸载后就是 nil，点一下直接报
+            --        cl_ailod.lua:(540,18-68): attempt to index a nil value
+            --   2) tb.Selected 在 OnSelected 触发时是否已经更新 —— 时序不确定
+            --
+            -- 回调一崩，cfg 就没更新，重开面板还是原来的勾选状态，
+            -- 表现就是「关掉了又自己弹回来」。
+            --
+            -- 现在用 cur 这个闭包变量做唯一真相源：
+            --   · 初始值来自 cfg（调用方传进来的 state）
+            --   · 点击时翻转 cur，再同步写回 tb.Selected（纯显示）
+            --   · cb 只吃 cur，不碰任何 GUI 属性
+            local cur = state == true
             tb.OnSelected = function ()
-                -- 三种取值方式依次降级，任何一条能用就行：
-                --   1) GUIComponent.ComponentState.Selected（需要那个静态类）
-                --   2) tb.Selected（TickBox 自己的布尔属性）
-                --   3) 反推（当作刚被翻转）
-                local sel = nil
-                pcall(function()
-                    if GUIComponent ~= nil then
-                        sel = (tb.State == GUIComponent.ComponentState.Selected)
-                    end
-                end)
-                if sel == nil then
-                    pcall(function() sel = (tb.Selected == true) end)
-                end
-                if sel == nil then sel = false end
-                cb(sel)
+                cur = not cur
+                pcall(function() tb.Selected = cur end)   -- 同步显示，失败也不影响逻辑
+                pcall(function() cb(cur) end)
             end
             return tb
         end
