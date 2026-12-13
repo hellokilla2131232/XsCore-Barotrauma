@@ -20,7 +20,9 @@ local CFG = {
     -- 独立模式下才生效（兼容模式下自动忽略）
     ManageIntervals    = true,   -- 是否自己设全局更新间隔
     FarCharacterInterval = 3,
-    MapEntityInterval    = 3,
+    -- PF 卸载后由我们自己管。4 是 PF 原来的值，比 3 保守一档 ——
+    -- 3 意味着每 3 帧更新一次地图实体，物品多的时候一帧的工作量会明显更重。
+    MapEntityInterval    = 4,
     PoweredInterval      = 2,
     AccumulatorMaxMs     = 80,
 
@@ -40,6 +42,58 @@ local CFG = {
 
     Debug              = false,
 }
+
+-- ===================== 关键物品优先级 =====================
+--
+-- 这段是接管 Performance Fix 的 clientItemHighPriority / clientComponentPriority。
+-- PF 卸载后没有人给这些物品提权了，它们会被 mapEntityUpdateInterval 一起降频，
+-- 结果就是开关门有延迟、潜水服响应慢、反应堆/泵的调节滞后。
+--
+-- 列表照 PF 的配置抄过来（它的值调得挺合理），再补几个我们自己常用到的。
+-- 注意：PF 原版这里没有 nil 检查，它的 SetPriority 在文件加载末尾立即执行，
+-- 那时 Item.ItemList 还在构建中，pairs 可能拿到 nil 元素 ——
+-- 这就是它 performancefix.lua:(82,12-99) 报 attempt to index a nil value 的原因。
+-- 我们这边每个元素都做 nil / Removed 检查。
+local HIGH_PRIORITY_ITEMS = {
+    -- 门与舱口
+    "door", "doorwbuttons", "windoweddoorwbuttons", "windoweddoor", "hatchwbuttons",
+    -- 声呐
+    "sonartransducer",
+    -- 潜水服
+    "divingsuit", "combatdivingsuit", "abyssdivingsuit", "pucs", "slipsuit",
+    -- 电池与逻辑
+    "battery", "delaycomponent", "acidmistemitter", "supercapacitor",
+    -- 我们自己补的
+    "engine", "pump", "reactor", "fabricator", "deconstructor",
+}
+
+local HIGH_PRIORITY_COMPONENTS = {
+    "Engine", "Pump", "Sonar", "Fabricator", "Deconstructor",
+    "Reactor", "Turret", "Controller", "Steering", "Reactor",
+}
+
+local function IsPriorityItem(item)
+    if item == nil then return false end
+    local ok, res = pcall(function()
+        if item.Removed then return false end
+
+        local prefab = item.Prefab
+        if prefab ~= nil and prefab.Identifier ~= nil then
+            local idv = prefab.Identifier.Value
+            for i = 1, #HIGH_PRIORITY_ITEMS do
+                if idv == HIGH_PRIORITY_ITEMS[i] then return true end
+            end
+        end
+
+        for i = 1, #HIGH_PRIORITY_COMPONENTS do
+            if item.GetComponentString(HIGH_PRIORITY_COMPONENTS[i]) ~= nil then
+                return true
+            end
+        end
+        return false
+    end)
+    return ok and res == true
+end
 
 -- ===================== 运行环境判定 =====================
 local CompatMode = false          -- true = 检测到 Performance Fix
@@ -151,6 +205,30 @@ local function Rescan()
         end
     end
 
+    -- 关键物品提权（接管 Performance Fix 的 clientItemHighPriority）
+    --
+    -- 独立模式下才做：兼容模式时 PF 自己在管，我们插进去会打架。
+    -- 节流：每 4 次 Rescan（约 2 秒）扫一轮 Item.ItemList，
+    -- 因为 7000+ 个物品全遍历一次大约 1~2ms，每 500ms 扫一遍太频繁。
+    -- 中间新创建的物品靠 item.created Hook 立刻补上，不用等下一轮。
+    if not CompatMode then
+        p0ItemScanTick = (p0ItemScanTick or 0) + 1
+        if p0ItemScanTick >= 4 then
+            p0ItemScanTick = 0
+            local added = 0
+            pcall(function()
+                for item in Item.ItemList do
+                    if item ~= nil and not item.Removed and IsPriorityItem(item) then
+                        Game.AddPriorityItem(item)
+                        added = added + 1
+                        if added >= 600 then break end   -- 上限保护，避免优先级表爆炸
+                    end
+                end
+            end)
+            p0ItemCount = added
+        end
+    end
+
     -- 阴影剔除（默认关；若装了 Shadow Culling 就别开）
     if CFG.CullShadows and CLIENT then
         local ref = Character.Controlled
@@ -226,6 +304,15 @@ Hook.Add("think", "LAPAPerf.scheduler", function()
     if Timer.GetTime() - lastScan >= (CFG.RescanIntervalMs / 1000) then
         Rescan()
     end
+end)
+
+Hook.Add("item.created", "LAPAPerf.newItem", function(item)
+    if item == nil or CompatMode or not CFG.Enabled then return end
+    pcall(function()
+        if IsPriorityItem(item) then
+            Game.AddPriorityItem(item)
+        end
+    end)
 end)
 
 Hook.Add("item.equip", "LAPAPerf.equip", function(item, character)
