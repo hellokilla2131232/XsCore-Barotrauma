@@ -693,6 +693,14 @@ namespace LAPA.StatusThrottle
             if (_lightShadowOff == 0 && _lightBehindOff == 0) return;
             if (!_itemArraysReady || _lightDoneById == null) return;
 
+            // 【必须节流】第一次写这个函数时是每帧扫一遍 Item.ItemList
+            // （7000+ 个物品），虽然是给已处理的打标记跳过，
+            // 但循环本身每帧都要跑 7000 次 —— 实测卡顿从 27 次涨到 221 次。
+            // 改成每 60 帧（约 1 秒）扫一次，新物品最多延迟 1 秒生效，完全够用。
+            _lightSweepTick++;
+            if (_lightSweepTick < 60) return;
+            _lightSweepTick = 0;
+
             try
             {
                 var list = Item.ItemList;
@@ -1120,6 +1128,7 @@ namespace LAPA.StatusThrottle
         private static int _lightShadowOff = 0;   // 1 = 关闭阴影投射
         private static int _lightBehindOff = 0;   // 1 = 关闭潜艇背光
         private static bool[] _lightDoneById;     // 已处理标记，避免重复扫
+        private static int _lightSweepTick;       // 扫描节流计数（不要每帧全遍历）
         private static float _seAccum;
         private static long _seRun, _seSkip;
 
