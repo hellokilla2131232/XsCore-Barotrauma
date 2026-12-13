@@ -73,6 +73,7 @@ local defaults = {
     lightBehindOff = 0,       -- 1=关闭潜艇背光渲染（只影响外围视角）
     visibleLightLimit = 0,    -- 0=不干预 16~512=参与光照贴图的光源上限
     particleLimit = 0,        -- 0=不干预 16~5000=粒子总数上限
+    adaptiveQuality = 0,      -- 0=关 1=柔性自适应（卡了自动降质）
     projInterval  = 2,       -- Character.UpdateProjSpecific 帧节流：0/1=关 N=每N帧
     cacheItemComponent = 0,    -- 1=缓存 Item.GetComponent<T> 结果
     cacheActiveEffect  = 0,    -- 1=缓存 Affliction.GetActiveEffect 档位
@@ -264,7 +265,7 @@ local function SaveCfg()
     local order = {
         "farRadius", "idleInterval", "enabled", "combatAuto", "statusMode",
         "targetInterval", "itemsCacheTtl", "behaviorExempt", "payloadExempt",
-        "itemSpread", "itemSpreadAccum", "modAttrib", "diag", "applyInterval", "projInterval", "seInterval", "lightShadowOff", "lightBehindOff", "visibleLightLimit", "particleLimit", "cacheItemComponent", "cacheActiveEffect", "cacheHulls", "cachePlayerDist", "playerDistFrames",
+        "itemSpread", "itemSpreadAccum", "modAttrib", "diag", "applyInterval", "projInterval", "seInterval", "lightShadowOff", "lightBehindOff", "visibleLightLimit", "particleLimit", "adaptiveQuality", "cacheItemComponent", "cacheActiveEffect", "cacheHulls", "cachePlayerDist", "playerDistFrames",
     }
     for _, k in ipairs(order) do
         if cfg[k] ~= nil then
@@ -771,6 +772,13 @@ local function BuildAdvancedPanel()
         plLabel = T(PlText(cfg.particleLimit or 0), 0.03)
 
         T("      改了立刻生效（这两个值引擎每帧都读），不用重启", 0.03)
+
+        MiniTick("柔性降质 —— 卡了自动降低光照和粒子上限，流畅了自动升回", function (state)
+            cfg.adaptiveQuality = state and 1 or 0
+            SaveCfg()
+        end, (cfg.adaptiveQuality or 0) ~= 0)
+
+        T("      卡顿没法完全消除，这个只是让它变成「远景变简单」而不是「画面卡住」", 0.03)
 
         -------------------------------------------------------------
         -- 距离缓存

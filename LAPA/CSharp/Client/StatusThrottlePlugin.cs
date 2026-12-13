@@ -677,6 +677,8 @@ namespace LAPA.StatusThrottle
             for (int i = 0; i < ItemIdSlots; i++) _itemCriticalById[i] = -1;
             _profiledById = new bool[ItemIdSlots];
             _lightDoneById = new bool[ItemIdSlots];
+            _lightOrigShadowById = new byte[ItemIdSlots];
+            _lightOrigBehindById = new byte[ItemIdSlots];
             _itemArraysReady = true;
         }
 
@@ -770,6 +772,98 @@ namespace LAPA.StatusThrottle
         }
 
         /// <summary>
+        /// 记录一帧的时间（环形缓冲）。每帧都调，成本极低。
+        /// 放在 GameMainUpdatePostfix 的 diag 判断之前 —— 自适应质量不依赖诊断开关。
+        /// </summary>
+        private static void AdaptiveQualityTick(float frameMs)
+        {
+            if (_adaptiveQuality == 0) return;
+
+            if (_aqFrameMs == null) _aqFrameMs = new float[120];   // 2 秒窗口 @60fps
+
+            _aqFrameMs[_aqIdx] = frameMs;
+            _aqIdx++;
+            if (_aqIdx >= _aqFrameMs.Length) _aqIdx = 0;
+            if (_aqCount < _aqFrameMs.Length) _aqCount++;
+        }
+
+        /// <summary>
+        /// 每 2 秒评估一次，决定升档还是降档。
+        /// </summary>
+        private static void AdaptiveQualityAdjust(float now)
+        {
+            if (_adaptiveQuality == 0) return;
+            if (_aqFrameMs == null || _aqCount < 60) return;
+            if (now - _aqLastAdjust < 2f) return;
+            _aqLastAdjust = now;
+
+            if (!_gsResolved) ResolveGraphicsSettings();
+            if (_gsGraphics == null) return;
+            if (_fVisibleLightLimit == null || _fParticleLimit == null) return;
+
+            try
+            {
+                // 抓基线：第一次运行时记住游戏原生的值
+                if (!_aqBaseCaptured)
+                {
+                    _aqBaseLight = (int)_fVisibleLightLimit.GetValue(_gsGraphics);
+                    _aqBaseParticle = (int)_fParticleLimit.GetValue(_gsGraphics);
+                    _aqCurLight = _aqBaseLight;
+                    _aqCurParticle = _aqBaseParticle;
+                    _aqBaseCaptured = true;
+                    Diag(string.Format("自适应质量 | 基线 光源={0} 粒子={1}", _aqBaseLight, _aqBaseParticle));
+                }
+
+                // 算窗口内平均帧时间
+                float sum = 0f;
+                for (int i = 0; i < _aqCount; i++) sum += _aqFrameMs[i];
+                float avg = sum / _aqCount;
+                _aqLastAvgMs = avg;
+
+                // 22ms ≈ 45 FPS 以下算卡；15ms ≈ 66 FPS 以上算流畅
+                const float DownThreshold = 22f;
+                const float UpThreshold = 15f;
+                const float Hysteresis = 3f;   // 死区，避免来回抖
+
+                if (avg > DownThreshold)
+                {
+                    int newLight = Math.Max(32, _aqCurLight - 16);
+                    int newPart = Math.Max(200, _aqCurParticle - 100);
+                    if (newLight != _aqCurLight || newPart != _aqCurParticle)
+                    {
+                        _aqCurLight = newLight;
+                        _aqCurParticle = newPart;
+                        _fVisibleLightLimit.SetValue(_gsGraphics, _aqCurLight);
+                        _fParticleLimit.SetValue(_gsGraphics, _aqCurParticle);
+                        _aqDownCount++;
+                        Diag(string.Format("自适应质量 | 降档 avg={0:F1}ms → 光源={1} 粒子={2}（累计降 {3} 次）",
+                            avg, _aqCurLight, _aqCurParticle, _aqDownCount));
+                    }
+                }
+                else if (avg < UpThreshold - Hysteresis)
+                {
+                    int newLight = Math.Min(_aqBaseLight, _aqCurLight + 8);
+                    int newPart = Math.Min(_aqBaseParticle, _aqCurParticle + 50);
+                    if (newLight != _aqCurLight || newPart != _aqCurParticle)
+                    {
+                        _aqCurLight = newLight;
+                        _aqCurParticle = newPart;
+                        _fVisibleLightLimit.SetValue(_gsGraphics, _aqCurLight);
+                        _fParticleLimit.SetValue(_gsGraphics, _aqCurParticle);
+                        _aqUpCount++;
+                        Diag(string.Format("自适应质量 | 升档 avg={0:F1}ms → 光源={1} 粒子={2}（累计升 {3} 次）",
+                            avg, _aqCurLight, _aqCurParticle, _aqUpCount));
+                    }
+                }
+                else
+                {
+                    _aqHoldCount++;
+                }
+            }
+            catch { }
+        }
+
+        /// <summary>
         /// 增量处理光源渲染开关。
         ///
         /// 用 _lightDoneById 标记，每个物品只处理一次 ——
@@ -778,16 +872,28 @@ namespace LAPA.StatusThrottle
         /// </summary>
         private static void SweepLights()
         {
-            if (_lightShadowOff == 0 && _lightBehindOff == 0) return;
             if (!_itemArraysReady || _lightDoneById == null) return;
 
-            // 【必须节流】第一次写这个函数时是每帧扫一遍 Item.ItemList
-            // （7000+ 个物品），虽然是给已处理的打标记跳过，
-            // 但循环本身每帧都要跑 7000 次 —— 实测卡顿从 27 次涨到 221 次。
-            // 改成每 60 帧（约 1 秒）扫一次，新物品最多延迟 1 秒生效，完全够用。
-            // 60 帧（约 1 秒）太频繁了：日志显示卡顿间隔集中在 1~2 秒，
-            // 就是这个扫描和 xsperffix 的 Rescan 撞在一起造成的。
-            // 光源开关只需要设一次，新物品延迟 5 秒生效完全无感。
+            bool wantOff = (_lightShadowOff != 0 || _lightBehindOff != 0);
+
+            // 开关被关掉时，需要把所有改过的灯还原回去。
+            //
+            // 之前的版本没有这段：设了 CastShadows=false 之后，
+            // _lightDoneById 标记就永远为 true，这条路径再也走不到，
+            // 用户把开关取消勾选，面板显示关了、实际还是关阴影状态，
+            // 画面一直很亮 —— 就是这个原因。
+            if (!wantOff)
+            {
+                if (_lightRevertPending == 0) return;
+                _lightRevertPending = 0;
+                RevertAllLights();
+                Diag("光源优化 | 开关已关闭，已还原全部 LightComponent");
+                return;
+            }
+
+            // 节流：每 300 帧（约 5 秒）扫一次。
+            // 60 帧太频繁 —— 曾经和 xsperffix 的 Rescan 撞在一起，
+            // 表现为每 1~2 秒卡一下。
             _lightSweepTick++;
             if (_lightSweepTick < 300) return;
             _lightSweepTick = 0;
@@ -814,21 +920,71 @@ namespace LAPA.StatusThrottle
                         var lc = it.GetComponent<Barotrauma.Items.Components.LightComponent>();
                         if (lc == null) continue;
 
+                        bool didChange = false;
+
                         if (_lightShadowOff != 0 && lc.CastShadows)
                         {
+                            _lightOrigShadowById[iid] = 1;   // 记下原本是 true
                             lc.CastShadows = false;
-                            changed++;
+                            didChange = true;
                         }
                         if (_lightBehindOff != 0 && lc.DrawBehindSubs)
                         {
+                            _lightOrigBehindById[iid] = 1;
                             lc.DrawBehindSubs = false;
-                            changed++;
+                            didChange = true;
                         }
+
+                        if (didChange) changed++;
                     }
                     catch { }
                 }
 
-                if (changed > 0) Diag("光源优化 | 本次改动 " + changed + " 个 LightComponent");
+                if (changed > 0)
+                {
+                    _lightRevertPending = 1;   // 有改动 → 关开关时要做还原
+                    Diag("光源优化 | 本次改动 " + changed + " 个 LightComponent");
+                }
+            }
+            catch { }
+        }
+
+        /// <summary>
+        /// 把所有被我们改过的 LightComponent 还原成原始值。
+        /// 只还原 _lightOrigShadowById / _lightOrigBehindById 标记为 1 的那些。
+        /// </summary>
+        private static void RevertAllLights()
+        {
+            try
+            {
+                var list = Item.ItemList;
+                if (list == null) return;
+
+                int restored = 0;
+                for (int i = 0; i < list.Count; i++)
+                {
+                    var it = list[i];
+                    if (it == null || it.Removed) continue;
+
+                    int iid = it.ID;
+                    if (iid < 0 || iid >= ItemIdSlots) continue;
+
+                    bool needShadow = _lightOrigShadowById[iid] == 1;
+                    bool needBehind = _lightOrigBehindById[iid] == 1;
+                    if (!needShadow && !needBehind) continue;
+
+                    try
+                    {
+                        var lc = it.GetComponent<Barotrauma.Items.Components.LightComponent>();
+                        if (lc == null) continue;
+
+                        if (needShadow) { lc.CastShadows = true; _lightOrigShadowById[iid] = 0; restored++; }
+                        if (needBehind) { lc.DrawBehindSubs = true; _lightOrigBehindById[iid] = 0; restored++; }
+                    }
+                    catch { }
+                }
+
+                Diag("光源优化 | 已还原 " + restored + " 项");
             }
             catch { }
         }
@@ -1219,6 +1375,11 @@ namespace LAPA.StatusThrottle
         private static int _lightShadowOff = 0;   // 1 = 关闭阴影投射
         private static int _lightBehindOff = 0;   // 1 = 关闭潜艇背光
         private static bool[] _lightDoneById;     // 已处理标记，避免重复扫
+        // 记录每个灯被我们改之前的原始值，关掉开关时要还原回去。
+        // 0=没动过 / 1=原本是 true（需要还原为 true）
+        private static byte[] _lightOrigShadowById;
+        private static byte[] _lightOrigBehindById;
+        private static int _lightRevertPending;    // >0 表示需要执行一次全量还原
         private static int _lightSweepTick;       // 扫描节流计数（不要每帧全遍历）
 
         // ---------- 图形设置运行时调整 ----------
@@ -1239,6 +1400,30 @@ namespace LAPA.StatusThrottle
         private static System.Reflection.FieldInfo _fParticleLimit;
         private static bool _gsResolved;
         private static long _gsApplied;           // 已应用的次数（诊断）
+
+        // ---------- 自适应质量（柔性卡顿处理）----------
+        //
+        // 卡顿没法彻底消除，但可以「让它变得不突兀」：
+        // 监测最近若干帧的平均帧时间，超过阈值就自动下压光照/粒子上限，
+        // 流畅回来了再逐步升回去。用户感知到的是「远景变简单了」，
+        // 而不是「画面突然卡住 100ms」。
+        //
+        // 调的是 VisibleLightLimit / ParticleLimit 这两个每帧被引擎读取的值，
+        // 所以不需要重建任何 RenderTarget，改完当帧就生效。
+        //
+        // 0 = 关；1 = 开（默认关，让用户自己选）
+        private static int _adaptiveQuality = 0;
+        private static float[] _aqFrameMs;        // 环形缓冲，记录最近帧时间
+        private static int _aqIdx;
+        private static int _aqCount;
+        private static float _aqLastAdjust;       // 上次调整的时刻（秒）
+        private static int _aqBaseLight;          // 基线：进入自适应前的原始值
+        private static int _aqBaseParticle;
+        private static int _aqCurLight;           // 当前生效值
+        private static int _aqCurParticle;
+        private static bool _aqBaseCaptured;
+        private static long _aqDownCount, _aqUpCount, _aqHoldCount;
+        private static float _aqLastAvgMs;
         private static float _seAccum;
         private static long _seRun, _seSkip;
 
@@ -2164,6 +2349,10 @@ namespace LAPA.StatusThrottle
 
         private static void GameMainUpdatePostfix(GameMain __instance, GameTime gameTime)
         {
+            // 自适应质量要在 diag 判断之前记录 —— 它不依赖诊断开关，
+            // 用户关掉诊断也希望能享受柔性降质。
+            try { AdaptiveQualityTick((float)gameTime.ElapsedGameTime.TotalMilliseconds); } catch { }
+
             // diag=0 时整个卡顿检测都不需要：
             // 这里每帧都要算中位数（排序 90 个 float）、跑事件采集、判断异常帧。
             // 这些在玩家关掉诊断后纯属浪费 —— 直接返回。
@@ -3334,6 +3523,22 @@ namespace LAPA.StatusThrottle
                         int v;
                         if (int.TryParse(val, out v)) _particleLimitSet = (v <= 0) ? 0 : Math.Min(5000, v);
                     }
+                    else if (key.Equals("adaptiveQuality", StringComparison.OrdinalIgnoreCase))
+                    {
+                        // 0 = 关；1 = 柔性自适应（卡了自动降质，流畅了自动升回）
+                        int v;
+                        if (int.TryParse(val, out v))
+                        {
+                            int nv = (v == 0) ? 0 : 1;
+                            if (nv != _adaptiveQuality)
+                            {
+                                _adaptiveQuality = nv;
+                                _aqIdx = 0;
+                                _aqCount = 0;
+                                _aqBaseCaptured = false;   // 重开时重新抓基线
+                            }
+                        }
+                    }
                     else if (key.Equals("statusEnabled", StringComparison.OrdinalIgnoreCase))
                     {
                         bool b;
@@ -3879,6 +4084,7 @@ namespace LAPA.StatusThrottle
                 float now = (float)_clock.Elapsed.TotalSeconds;
                 CheckCfgReload(now);
                 ApplyGraphicsTweaks();
+                AdaptiveQualityAdjust(now);
                 SweepLights();
                 if (now - _lastStatsAt > 30f)
                 {
