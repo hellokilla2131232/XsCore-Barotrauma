@@ -681,6 +681,61 @@ namespace LAPA.StatusThrottle
 
         /// <summary>关键设备（反应堆/泵/引擎/照明/门/炮塔等）不参与分散，永远每帧更新。</summary>
         /// <summary>
+        /// MeleeWeapon 组件到底是不是「真武器」。
+        ///
+        /// Barotrauma 用 MeleeWeapon 实现两种完全不同的东西：
+        ///   1) 真近战武器 —— 有 damage / stun / affliction
+        ///   2) 「对目标执行动作」—— 绷带、药片、抗生素、注射器
+        ///      它们挂 MeleeWeapon 只是为了复用「攻击动作」的判定流程，
+        ///      Attack 里的伤害字段全是 0，实际效果在 StatusEffect 里。
+        ///
+        /// 只有第 1 类需要每帧更新（推进攻击冷却、命中判定）。
+        /// 第 2 类是被动消耗品，在柜子里挂 30 秒都不会变。
+        ///
+        /// 成本：几次属性读取，结果被 _itemCriticalById 缓存，每个物品算一次。
+        /// </summary>
+        // MeleeWeapon 在 Barotrauma 里是 internal class，不能直接引用类型。
+        // 但它的基类 Holdable 和返回值 Attack 都是 public，
+        // 所以用反射拿到 Attack 对象后强转成 Barotrauma.Attack 即可。
+        // PropertyInfo 缓存一次，之后每次调用只有一次 GetValue（约 20ns）。
+        private static System.Reflection.PropertyInfo _mwAttackProp;
+        private static System.Type _mwCachedType;
+
+        private static bool HasRealWeaponDamage(object comp)
+        {
+            try
+            {
+                var type = comp.GetType();
+                if (type == null || type.Name != "MeleeWeapon") return true;  // 类型不对，保守保护
+
+                if (_mwAttackProp == null || _mwCachedType != type)
+                {
+                    _mwCachedType = type;
+                    _mwAttackProp = type.GetProperty("Attack",
+                        System.Reflection.BindingFlags.Public |
+                        System.Reflection.BindingFlags.Instance);
+                    if (_mwAttackProp == null) return true;
+                }
+
+                var atk = _mwAttackProp.GetValue(comp) as Barotrauma.Attack;
+                if (atk == null) return false;   // 没有 Attack 定义，不是武器
+
+                if (atk.DamageRange > 0f) return true;
+                if (atk.Stun > 0f) return true;
+                if (atk.StructureDamage > 0f) return true;
+                if (atk.ItemDamage > 0f) return true;
+                if (atk.LevelWallDamage > 0f) return true;
+
+                // 只造成 affliction 的武器（毒、腐蚀之类）
+                var affs = atk.Afflictions;
+                if (affs != null && affs.Count > 0) return true;
+
+                return false;
+            }
+            catch { return true; }
+        }
+
+        /// <summary>
         /// 这个物品是不是正被某个角色拿在手上或穿在身上。
         ///
         /// 判断依据：ParentInventory 的 Owner 是不是 Character。
@@ -743,7 +798,29 @@ namespace LAPA.StatusThrottle
                         }
 
                         // 名字里带 Weapon 的（含 internal 的 MeleeWeapon / AbilityRangedWeapon）
-                        if (cn.EndsWith("Weapon", StringComparison.Ordinal)) return true;
+                        //
+                        // 但 MeleeWeapon 在 Barotrauma 里被大量复用于「对目标执行动作」：
+                        // 绷带、药片、抗生素、注射器全都挂 MeleeWeapon 组件，
+                        // 只是把 damage 留空、靠 StatusEffect 里的 ReduceAffliction 生效。
+                        //
+                        // 实测潜艇上光药品就有 773 个（antibleeding1=331, antibleeding3=132,
+                        // antidama1=108, antidama2=101, antibiotics=101），
+                        // 全被这一行判成关键设备，每帧跑 Update。
+                        //
+                        // 真武器一定有伤害 / 击晕 / 结构伤害 / affliction，
+                        // 药品这些全是 0。所以 MeleeWeapon 要额外验一下。
+                        if (cn.EndsWith("Weapon", StringComparison.Ordinal))
+                        {
+                            if (cn == "MeleeWeapon")
+                            {
+                                if (HasRealWeaponDamage(comp)) return true;
+                                // 不是真武器（药品/工具借用组件）→ 继续检查其它组件
+                            }
+                            else
+                            {
+                                return true;
+                            }
+                        }
 
                         // 推进器（手持推进器也靠每帧更新）
                         if (cn == "Propulsion") return true;
