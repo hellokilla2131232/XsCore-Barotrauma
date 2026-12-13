@@ -902,7 +902,16 @@ namespace LAPA.StatusThrottle
                 if (_lightRevertPending == 0) return;
                 _lightRevertPending = 0;
                 RevertAllLights();
-                Diag("光源优化 | 开关已关闭，已还原全部 LightComponent");
+
+                // 还原完也要清标记 —— 下次重新勾选时才能重新处理一遍。
+                try
+                {
+                    if (_lightDoneById != null)
+                        for (int i = 0; i < ItemIdSlots; i++) _lightDoneById[i] = false;
+                }
+                catch { }
+
+                Diag("光源优化 | 开关已关闭，已还原并清空处理标记");
                 return;
             }
 
@@ -922,6 +931,16 @@ namespace LAPA.StatusThrottle
                 _lightSweepForce = 0;
                 _lightSweepTick = 0;
                 _lightScanStart = 0;
+
+                // 必须清空「已处理」标记，否则重新勾选开关时所有灯都被跳过。
+                // 场景：勾选 → 扫一遍 → 取消勾选（还原）→ 再次勾选，
+                // 此时 _lightDoneById 全是 true，一个都不处理，等于开关失灵。
+                try
+                {
+                    if (_lightDoneById != null)
+                        for (int i = 0; i < ItemIdSlots; i++) _lightDoneById[i] = false;
+                }
+                catch { }
             }
             else
             {
@@ -1133,27 +1152,39 @@ namespace LAPA.StatusThrottle
         private static readonly System.Collections.Generic.Dictionary<string, int> _aliveCount
             = new System.Collections.Generic.Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         private static long _ephemeralAutoMarked;
+        private static readonly object _spawnStatsLock = new object();
 
         /// <summary>
-        /// 记录一次「首次见到该物品」。在 ItemUpdatePrefix 开头调，成本只有一次数组读 + 一次字典写。
+        /// Item 构造函数的前缀 —— 精确统计每个 prefab 的创建次数。
+        ///
+        /// 【为什么不能靠 ItemUpdatePrefix 计数】
+        /// 原来用 _firstSeenById[item.ID] 判断「第一次见到」，但 Barotrauma 的
+        /// 物品 ID 会被复用：colliderTides 生成 → 0.02 秒销毁 → 下一个物品
+        /// 拿到同一个 ID → _firstSeenById[id] 已经是 true → 不再计数。
+        /// 实测下来 _spawnTotal30s 几乎收不到数据，高周转识别完全没生效。
+        ///
+        /// 构造函数前缀直接拿 ItemPrefab 参数，不受 ID 影响。
+        /// 两个重载都要挂（简单版 IL=50、完整版 IL=1217）。
+        ///
+        /// 注意：构造函数可能在非主线程调用（比如 wreck 生成），
+        /// 所以字典写入要加锁。
         /// </summary>
-        private static void NoteFirstSeen(Item item, int id)
+        private static void ItemCtorPrefix(ItemPrefab prefab)
         {
-            if (_firstSeenById == null) return;
-            if (_firstSeenById[id]) return;
-
-            _firstSeenById[id] = true;
-
+            if (prefab == null) return;
             try
             {
-                var pf = item.Prefab;
-                if (pf == null || pf.Identifier == null) return;
-                string k = pf.Identifier.Value;
+                var idf = prefab.Identifier;
+                if (idf == null) return;
+                string k = idf.Value;
                 if (string.IsNullOrEmpty(k)) return;
 
-                int c;
-                _spawnTotal30s.TryGetValue(k, out c);
-                _spawnTotal30s[k] = c + 1;
+                lock (_spawnStatsLock)
+                {
+                    int c;
+                    _spawnTotal30s.TryGetValue(k, out c);
+                    _spawnTotal30s[k] = c + 1;
+                }
             }
             catch { }
         }
@@ -1194,7 +1225,13 @@ namespace LAPA.StatusThrottle
                 // 算周转率
                 var sb = new System.Text.StringBuilder();
                 int newlyMarked = 0;
-                foreach (var kv in _spawnTotal30s)
+
+                // 快照 + 清零，一起在锁里做，避免构造函数那边写入时冲突
+                var snapshot = new System.Collections.Generic.List<
+                    System.Collections.Generic.KeyValuePair<string, int>>(_spawnTotal30s);
+                _spawnTotal30s.Clear();
+
+                foreach (var kv in snapshot)
                 {
                     int spawned = kv.Value;
                     if (spawned < 50) continue;   // 生成量太小，不算刷屏
@@ -1236,7 +1273,6 @@ namespace LAPA.StatusThrottle
                     Diag("高周转物品 | 本周期 " + sb.ToString());
                 }
 
-                _spawnTotal30s.Clear();
             }
             catch { }
         }
@@ -1481,9 +1517,6 @@ namespace LAPA.StatusThrottle
                 }
             }
 
-            // 记录首次见到的物品，用于 30 秒一周期的周转率统计。
-            // 成本：一次数组读，绝大多数情况直接返回。
-            NoteFirstSeen(__instance, id);
 
             // 临时碰撞体：直接跳过 Update。
             // 它们 0.02 秒后就被 OnSpawn 的 Remove 干掉了，Update 纯属浪费。
@@ -1896,6 +1929,36 @@ namespace LAPA.StatusThrottle
                     Diag("诊断 | 区块计时完成 | 成功 " + blkOk + " / " + blkTargets.Length);
                 }
                 catch (Exception ex) { Diag("诊断 | 区块计时异常: " + ex.Message); }
+
+                // ---------- Item 构造函数：统计每个 prefab 的创建次数 ----------
+                // 用于自动识别「高周转物品」（疯狂生成又快速销毁的东西）。
+                // 两个重载都要挂：
+                //   .ctor(ItemPrefab, Vector2, Submarine, ushort, bool)
+                //   .ctor(Rectangle, ItemPrefab, Submarine, bool, ushort)
+                try
+                {
+                    int ctorOk = 0;
+                    var c1 = AccessTools.Constructor(typeof(Item),
+                        new[] { typeof(ItemPrefab), typeof(Microsoft.Xna.Framework.Vector2),
+                                typeof(Submarine), typeof(ushort), typeof(bool) });
+                    if (c1 != null)
+                    {
+                        _harmony.Patch(c1, prefix: new HarmonyMethod(
+                            AccessTools.Method(typeof(StatusThrottlePlugin), nameof(ItemCtorPrefix))));
+                        ctorOk++;
+                    }
+                    var c2 = AccessTools.Constructor(typeof(Item),
+                        new[] { typeof(Microsoft.Xna.Framework.Rectangle), typeof(ItemPrefab),
+                                typeof(Submarine), typeof(bool), typeof(ushort) });
+                    if (c2 != null)
+                    {
+                        _harmony.Patch(c2, prefix: new HarmonyMethod(
+                            AccessTools.Method(typeof(StatusThrottlePlugin), nameof(ItemCtorPrefix))));
+                        ctorOk++;
+                    }
+                    Diag("诊断 | Item 构造函数已挂 " + ctorOk + "/2 个（生成统计）");
+                }
+                catch (Exception ex) { Diag("诊断 | Item 构造函数 patch 异常: " + ex.Message); }
 
                 // ---------- Character.ApplyStatusEffects 帧节流 ----------
                 try
