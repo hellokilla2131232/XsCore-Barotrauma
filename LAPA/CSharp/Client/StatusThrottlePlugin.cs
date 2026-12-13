@@ -693,6 +693,7 @@ namespace LAPA.StatusThrottle
             _lightDoneById = new bool[ItemIdSlots];
             _lightOrigShadowById = new byte[ItemIdSlots];
             _lightOrigBehindById = new byte[ItemIdSlots];
+            _firstSeenById = new bool[ItemIdSlots];
             _itemArraysReady = true;
         }
 
@@ -1110,6 +1111,136 @@ namespace LAPA.StatusThrottle
         private static readonly System.Collections.Generic.HashSet<string> _ephemeralColliders
             = new System.Collections.Generic.HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
+        // ---------- 通用「高周转物品」自动识别 ----------
+        //
+        // 硬编码 collider 关键词只能覆盖斯卡蒂那一个 mod。
+        // 别的 mod 可能用 fx_temp / hitbox_proxy / proxy_hit 之类的命名，
+        // 靠关键词永远漏。
+        //
+        // 换一个不依赖名字的判据：周转率 = 30 秒内的生成次数 ÷ 当前存活数。
+        //
+        //   普通物品    生成 100 次，存活 80 个  → 1.25    正常
+        //   短命碰撞体  生成 6400 次，存活 3 个  → 2133    自动识别
+        //
+        // 只要周转率 > 20 且生成数 > 50，就认定是「出生即销毁」的临时物体，
+        // 自动加进 _ephemeralColliders，跳过它们的 Update。
+        //
+        // 每 30 秒重新统计一次（和 DumpStats 同周期），窗口滑动，
+        // 物品不再刷屏后会自动从名单里移出去。
+        private static bool[] _firstSeenById;
+        private static readonly System.Collections.Generic.Dictionary<string, int> _spawnTotal30s
+            = new System.Collections.Generic.Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        private static readonly System.Collections.Generic.Dictionary<string, int> _aliveCount
+            = new System.Collections.Generic.Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        private static long _ephemeralAutoMarked;
+
+        /// <summary>
+        /// 记录一次「首次见到该物品」。在 ItemUpdatePrefix 开头调，成本只有一次数组读 + 一次字典写。
+        /// </summary>
+        private static void NoteFirstSeen(Item item, int id)
+        {
+            if (_firstSeenById == null) return;
+            if (_firstSeenById[id]) return;
+
+            _firstSeenById[id] = true;
+
+            try
+            {
+                var pf = item.Prefab;
+                if (pf == null || pf.Identifier == null) return;
+                string k = pf.Identifier.Value;
+                if (string.IsNullOrEmpty(k)) return;
+
+                int c;
+                _spawnTotal30s.TryGetValue(k, out c);
+                _spawnTotal30s[k] = c + 1;
+            }
+            catch { }
+        }
+
+        /// <summary>
+        /// 每 30 秒跑一次：清点存活数，算周转率，把刷屏的 prefab 标记为短命物品。
+        /// 窗口滑动 —— 这 30 秒的统计结果结算完就清零，下个周期重新计。
+        /// </summary>
+        private static void DetectHighTurnoverPrefabs()
+        {
+            try
+            {
+                if (_spawnTotal30s.Count == 0) return;
+
+                // 清点当前存活数量
+                _aliveCount.Clear();
+                var list = Item.ItemList;
+                if (list != null)
+                {
+                    for (int i = 0; i < list.Count; i++)
+                    {
+                        var it = list[i];
+                        if (it == null || it.Removed) continue;
+                        try
+                        {
+                            var pf = it.Prefab;
+                            if (pf == null || pf.Identifier == null) continue;
+                            string k = pf.Identifier.Value;
+                            if (string.IsNullOrEmpty(k)) continue;
+                            int c;
+                            _aliveCount.TryGetValue(k, out c);
+                            _aliveCount[k] = c + 1;
+                        }
+                        catch { }
+                    }
+                }
+
+                // 算周转率
+                var sb = new System.Text.StringBuilder();
+                int newlyMarked = 0;
+                foreach (var kv in _spawnTotal30s)
+                {
+                    int spawned = kv.Value;
+                    if (spawned < 50) continue;   // 生成量太小，不算刷屏
+
+                    int alive;
+                    _aliveCount.TryGetValue(kv.Key, out alive);
+                    if (alive < 1) alive = 1;
+
+                    double ratio = spawned / (double)alive;
+
+                    if (ratio >= 20.0)
+                    {
+                        if (_ephemeralColliders.Add(kv.Key))
+                        {
+                            newlyMarked++;
+                            _ephemeralAutoMarked++;
+                        }
+                        if (sb.Length < 500)
+                        {
+                            if (sb.Length > 0) sb.Append(", ");
+                            sb.Append(kv.Key).Append(":生成").Append(spawned)
+                              .Append("/存活").Append(alive)
+                              .Append("/x").Append(ratio.ToString("F0"));
+                        }
+                    }
+                    else
+                    {
+                        // 周转率降下来了，从名单移除（窗口滑动）
+                        _ephemeralColliders.Remove(kv.Key);
+                    }
+                }
+
+                if (newlyMarked > 0)
+                {
+                    Diag("高周转物品 | 新增标记 " + newlyMarked + " 个（累计 " + _ephemeralAutoMarked + "）| " + sb.ToString());
+                }
+                else if (sb.Length > 0)
+                {
+                    Diag("高周转物品 | 本周期 " + sb.ToString());
+                }
+
+                _spawnTotal30s.Clear();
+            }
+            catch { }
+        }
+
         /// <summary>
         /// 判断是不是「出生即销毁的临时碰撞体」。
         /// 依据：identifier 里带 collider / 以 collider 结尾，且不是长命护盾之类的。
@@ -1349,6 +1480,10 @@ namespace LAPA.StatusThrottle
                     catch { }
                 }
             }
+
+            // 记录首次见到的物品，用于 30 秒一周期的周转率统计。
+            // 成本：一次数组读，绝大多数情况直接返回。
+            NoteFirstSeen(__instance, id);
 
             // 临时碰撞体：直接跳过 Update。
             // 它们 0.02 秒后就被 OnSpawn 的 Remove 干掉了，Update 纯属浪费。
@@ -4335,6 +4470,9 @@ namespace LAPA.StatusThrottle
 
             // 顺带输出调用缓存命中率（CacheExtPlugin 若未启用则内部自动跳过）
             try { global::LAPA.CacheExtPlugin.Report(); } catch { }
+
+            // 每 30 秒结算一次高周转物品（和统计同周期，窗口滑动）
+            DetectHighTurnoverPrefabs();
 
             Diag2("探针 | AddNearbyTargets " + NearbySummary());
             Diag2("探针 | " + AffSummary());
