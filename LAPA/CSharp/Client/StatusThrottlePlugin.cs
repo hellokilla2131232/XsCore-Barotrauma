@@ -1147,120 +1147,155 @@ namespace LAPA.StatusThrottle
         // 每 30 秒重新统计一次（和 DumpStats 同周期），窗口滑动，
         // 物品不再刷屏后会自动从名单里移出去。
         private static bool[] _firstSeenById;
-        private static readonly System.Collections.Generic.Dictionary<string, int> _spawnTotal30s
-            = new System.Collections.Generic.Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
-        private static readonly System.Collections.Generic.Dictionary<string, int> _aliveCount
-            = new System.Collections.Generic.Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         private static long _ephemeralAutoMarked;
-        private static readonly object _spawnStatsLock = new object();
+
+        // ---------- 高周转物品识别：数量波动法 ----------
+        //
+        // 试过三种办法都失败：
+        //   ① ID 计数        —— Barotrauma 的物品 ID 会复用
+        //                       （生成 → 0.02 秒销毁 → 下一个物品拿同一 ID）
+        //   ② 构造函数 patch —— Harmony 对 .ctor 报 IL Compile Error
+        //   ③ 「从 0 变非 0」采样 —— colliderTides 生命周期 0.02 秒，
+        //                       比 0.5 秒的采样间隔还短，永远采不到
+        //
+        // 最终用「数量波动量」判断：每 0.5 秒采样一次每个 prefab 的存活数，
+        // 累计 |本次 - 上次|。生成销毁越频繁，累计波动越大。
+        //
+        //   普通物品    30 秒波动 ~20，平均存活 ~50  → 比值 0.4
+        //   短命碰撞体  30 秒波动 ~2000，平均存活 ~3 → 比值 667
+        //
+        // 比值 >= 20 就是高周转，加进 _ephemeralColliders 跳过 Update。
+        private static readonly System.Collections.Generic.Dictionary<string, int> _prefabPrevAlive
+            = new System.Collections.Generic.Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        private static readonly System.Collections.Generic.Dictionary<string, int> _prefabAliveNow
+            = new System.Collections.Generic.Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        private static readonly System.Collections.Generic.Dictionary<string, long> _prefabChurn
+            = new System.Collections.Generic.Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
+        private static readonly System.Collections.Generic.Dictionary<string, long> _prefabAliveSum
+            = new System.Collections.Generic.Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
+        private static readonly System.Collections.Generic.Dictionary<string, int> _prefabSamples
+            = new System.Collections.Generic.Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        private static float _prefabSampleAt;
 
         /// <summary>
-        /// Item 构造函数的前缀 —— 精确统计每个 prefab 的创建次数。
-        ///
-        /// 【为什么不能靠 ItemUpdatePrefix 计数】
-        /// 原来用 _firstSeenById[item.ID] 判断「第一次见到」，但 Barotrauma 的
-        /// 物品 ID 会被复用：colliderTides 生成 → 0.02 秒销毁 → 下一个物品
-        /// 拿到同一个 ID → _firstSeenById[id] 已经是 true → 不再计数。
-        /// 实测下来 _spawnTotal30s 几乎收不到数据，高周转识别完全没生效。
-        ///
-        /// 构造函数前缀直接拿 ItemPrefab 参数，不受 ID 影响。
-        /// 两个重载都要挂（简单版 IL=50、完整版 IL=1217）。
-        ///
-        /// 注意：构造函数可能在非主线程调用（比如 wreck 生成），
-        /// 所以字典写入要加锁。
+        /// 每 0.5 秒采样一次每个 prefab 的存活数，累计波动量和存活总和。
+        /// 遍历一次 Item.ItemList（7000+ 个）约 0.3ms，每 0.5 秒一次可忽略。
         /// </summary>
-        private static void ItemCtorPrefix(ItemPrefab prefab)
+        private static void SamplePrefabChurn(float now)
         {
-            if (prefab == null) return;
+            if (now - _prefabSampleAt < 0.5f) return;
+            _prefabSampleAt = now;
+
             try
             {
-                var idf = prefab.Identifier;
-                if (idf == null) return;
-                string k = idf.Value;
-                if (string.IsNullOrEmpty(k)) return;
+                var list = Item.ItemList;
+                if (list == null) return;
 
-                lock (_spawnStatsLock)
+                _prefabAliveNow.Clear();
+                for (int i = 0; i < list.Count; i++)
                 {
-                    int c;
-                    _spawnTotal30s.TryGetValue(k, out c);
-                    _spawnTotal30s[k] = c + 1;
+                    var it = list[i];
+                    if (it == null || it.Removed) continue;
+                    try
+                    {
+                        var pf = it.Prefab;
+                        if (pf == null || pf.Identifier == null) continue;
+                        string k = pf.Identifier.Value;
+                        if (string.IsNullOrEmpty(k)) continue;
+                        int c;
+                        _prefabAliveNow.TryGetValue(k, out c);
+                        _prefabAliveNow[k] = c + 1;
+                    }
+                    catch { }
                 }
+
+                foreach (var kv in _prefabAliveNow)
+                {
+                    string k = kv.Key;
+                    int nowCnt = kv.Value;
+
+                    int prev;
+                    _prefabPrevAlive.TryGetValue(k, out prev);
+                    if (prev == 0) prev = nowCnt;   // 首次采样不算波动
+
+                    long churn;
+                    _prefabChurn.TryGetValue(k, out churn);
+                    _prefabChurn[k] = churn + Math.Abs(nowCnt - prev);
+
+                    long sum;
+                    _prefabAliveSum.TryGetValue(k, out sum);
+                    _prefabAliveSum[k] = sum + nowCnt;
+
+                    int samples;
+                    _prefabSamples.TryGetValue(k, out samples);
+                    _prefabSamples[k] = samples + 1;
+                }
+
+                // 上一轮有、这一轮全没了的，整批销毁也算一次波动
+                foreach (var kv in _prefabPrevAlive)
+                {
+                    if (kv.Value > 0 && !_prefabAliveNow.ContainsKey(kv.Key))
+                    {
+                        long churn;
+                        _prefabChurn.TryGetValue(kv.Key, out churn);
+                        _prefabChurn[kv.Key] = churn + kv.Value;
+                    }
+                }
+
+                _prefabPrevAlive.Clear();
+                foreach (var kv in _prefabAliveNow) _prefabPrevAlive[kv.Key] = kv.Value;
             }
             catch { }
         }
 
         /// <summary>
-        /// 每 30 秒跑一次：清点存活数，算周转率，把刷屏的 prefab 标记为短命物品。
-        /// 窗口滑动 —— 这 30 秒的统计结果结算完就清零，下个周期重新计。
+        /// 每 30 秒结算一次：算每个 prefab 的「波动量 ÷ 平均存活」比值，
+        /// 比值高的标记为高周转物品，并跳过它们的 Update。窗口滑动。
         /// </summary>
         private static void DetectHighTurnoverPrefabs()
         {
             try
             {
-                if (_spawnTotal30s.Count == 0) return;
+                if (_prefabChurn.Count == 0) return;
 
-                // 清点当前存活数量
-                _aliveCount.Clear();
-                var list = Item.ItemList;
-                if (list != null)
-                {
-                    for (int i = 0; i < list.Count; i++)
-                    {
-                        var it = list[i];
-                        if (it == null || it.Removed) continue;
-                        try
-                        {
-                            var pf = it.Prefab;
-                            if (pf == null || pf.Identifier == null) continue;
-                            string k = pf.Identifier.Value;
-                            if (string.IsNullOrEmpty(k)) continue;
-                            int c;
-                            _aliveCount.TryGetValue(k, out c);
-                            _aliveCount[k] = c + 1;
-                        }
-                        catch { }
-                    }
-                }
-
-                // 算周转率
                 var sb = new System.Text.StringBuilder();
                 int newlyMarked = 0;
 
-                // 快照 + 清零，一起在锁里做，避免构造函数那边写入时冲突
-                var snapshot = new System.Collections.Generic.List<
-                    System.Collections.Generic.KeyValuePair<string, int>>(_spawnTotal30s);
-                _spawnTotal30s.Clear();
-
-                foreach (var kv in snapshot)
+                foreach (var kv in _prefabChurn)
                 {
-                    int spawned = kv.Value;
-                    if (spawned < 50) continue;   // 生成量太小，不算刷屏
+                    string k = kv.Key;
+                    long churn = kv.Value;
 
-                    int alive;
-                    _aliveCount.TryGetValue(kv.Key, out alive);
-                    if (alive < 1) alive = 1;
+                    int samples;
+                    _prefabSamples.TryGetValue(k, out samples);
+                    if (samples < 10) continue;   // 采样太少，数据不可靠
 
-                    double ratio = spawned / (double)alive;
+                    long sum;
+                    _prefabAliveSum.TryGetValue(k, out sum);
+                    double avgAlive = sum / (double)samples;
+                    if (avgAlive < 1.0) avgAlive = 1.0;
 
-                    if (ratio >= 20.0)
+                    double ratio = churn / avgAlive;
+
+                    if (ratio >= 20.0 && churn >= 50)
                     {
-                        if (_ephemeralColliders.Add(kv.Key))
+                        if (_ephemeralColliders.Add(k))
                         {
                             newlyMarked++;
                             _ephemeralAutoMarked++;
                         }
-                        if (sb.Length < 500)
+                        if (sb.Length < 600)
                         {
                             if (sb.Length > 0) sb.Append(", ");
-                            sb.Append(kv.Key).Append(":生成").Append(spawned)
-                              .Append("/存活").Append(alive)
+                            sb.Append(k)
+                              .Append(":波动").Append(churn)
+                              .Append("/均存").Append(avgAlive.ToString("F1"))
                               .Append("/x").Append(ratio.ToString("F0"));
                         }
                     }
                     else
                     {
-                        // 周转率降下来了，从名单移除（窗口滑动）
-                        _ephemeralColliders.Remove(kv.Key);
+                        _ephemeralColliders.Remove(k);   // 不刷屏了，恢复 Update
                     }
                 }
 
@@ -1273,6 +1308,10 @@ namespace LAPA.StatusThrottle
                     Diag("高周转物品 | 本周期 " + sb.ToString());
                 }
 
+                // 窗口滑动：清零重新统计
+                _prefabChurn.Clear();
+                _prefabAliveSum.Clear();
+                _prefabSamples.Clear();
             }
             catch { }
         }
@@ -1930,35 +1969,6 @@ namespace LAPA.StatusThrottle
                 }
                 catch (Exception ex) { Diag("诊断 | 区块计时异常: " + ex.Message); }
 
-                // ---------- Item 构造函数：统计每个 prefab 的创建次数 ----------
-                // 用于自动识别「高周转物品」（疯狂生成又快速销毁的东西）。
-                // 两个重载都要挂：
-                //   .ctor(ItemPrefab, Vector2, Submarine, ushort, bool)
-                //   .ctor(Rectangle, ItemPrefab, Submarine, bool, ushort)
-                try
-                {
-                    int ctorOk = 0;
-                    var c1 = AccessTools.Constructor(typeof(Item),
-                        new[] { typeof(ItemPrefab), typeof(Microsoft.Xna.Framework.Vector2),
-                                typeof(Submarine), typeof(ushort), typeof(bool) });
-                    if (c1 != null)
-                    {
-                        _harmony.Patch(c1, prefix: new HarmonyMethod(
-                            AccessTools.Method(typeof(StatusThrottlePlugin), nameof(ItemCtorPrefix))));
-                        ctorOk++;
-                    }
-                    var c2 = AccessTools.Constructor(typeof(Item),
-                        new[] { typeof(Microsoft.Xna.Framework.Rectangle), typeof(ItemPrefab),
-                                typeof(Submarine), typeof(bool), typeof(ushort) });
-                    if (c2 != null)
-                    {
-                        _harmony.Patch(c2, prefix: new HarmonyMethod(
-                            AccessTools.Method(typeof(StatusThrottlePlugin), nameof(ItemCtorPrefix))));
-                        ctorOk++;
-                    }
-                    Diag("诊断 | Item 构造函数已挂 " + ctorOk + "/2 个（生成统计）");
-                }
-                catch (Exception ex) { Diag("诊断 | Item 构造函数 patch 异常: " + ex.Message); }
 
                 // ---------- Character.ApplyStatusEffects 帧节流 ----------
                 try
@@ -4467,6 +4477,7 @@ namespace LAPA.StatusThrottle
                 CheckCfgReload(now);
                 ApplyGraphicsTweaks();
                 AdaptiveQualityAdjust(now);
+                SamplePrefabChurn(now);
                 SweepLights();
                 if (now - _lastStatsAt > 30f)
                 {
