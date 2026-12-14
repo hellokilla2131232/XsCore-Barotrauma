@@ -1,5 +1,415 @@
 # LAPA 更新日志
 
+## 1.5.0
+
+这一版是性能重构。
+
+1.4.1 之后我们一直在优化「物品」（itemSpread 加桶、关键设备判定、容器内外分布），
+但实测数据反复打脸 —— 不管怎么调，`U:MapEntity:Items` 在 8~9ms 和 3ms 之间摇摆，
+帧时间也没跟着改善。
+
+直到长测 49 分钟、翻了 1.5MB 的日志，才看清真正的三个瓶颈：
+
+1. **GC 停顿**占了卡顿帧的 85~95%（归因覆盖只有 5~15%）
+2. **周期性任务撞车**（SweepLights 每 6 秒、Rescan 每 1.2 秒）
+3. **我们自己的诊断代码在泄漏**（`_allInstances` 从不清空，堆一路涨到 3.8GB）
+
+所以这一版的重点不是继续抠物品，而是把这三层清掉。
+
+### 实测效果
+
+| 指标 | 1.4.1 | 1.5.0 |
+|---|---|---|
+`U:MapEntity:Items` | 8~9ms | 3~7ms |
+`U:StatusEffects` | 4.47ms | 0.01ms |
+卡顿帧 `Draw` | 84.5ms | 5~8ms |
+`Gen2` GC 平均 | 16.9 次/30秒 | 0.6 次/30秒 |
+`Gen0` GC 平均 | 1786~2081 次/30秒 | 316~669 次/30秒 |
+托管堆 | 3.2~3.8GB | 2.1~2.7GB |
+卡顿频率 | 39 次/分钟 | 29 次/分钟 |
+配置生效延迟 | 5 秒 | 0.3 秒 |
+
+（i5-6300HQ / GTX 1050Ti / 20GB，37 个 mod，场景为潜艇+战斗中）
+
+---
+
+### 新增：StatusEffect.UpdateAll 帧节流（`seInterval`）
+
+满场景下 `U:StatusEffects` 稳定在 4.47ms，是 Update 里第二大项，之前一直没动过。
+
+`StatusEffect.UpdateAll(float deltaTime)` 遍历 `StatusEffect.DurationList` ——
+所有生效中的持续状态效果（燃烧、出血、中毒、buff 持续时间）。
+
+**为什么这里能节流，而物品那边不能：**
+
+| | 开销性质 | 帧节流有效？ |
+|---|---|---|
+`Item.Update` | 物理积分、粒子发射 → 与 deltaTime 成正比 | ❌ 累积模式下省不到 |
+`StatusEffect.UpdateAll` | 遍历列表 + 条件判断 + `Any()` 委托 → 固定每帧成本 | ✅ 能省 |
+
+用累积模式保证逻辑等价：跳过的帧把 deltaTime 攒着，轮到时一次性补上。
+燃烧/出血的总伤害不变，只是结算粒度变粗（50ms × N）。
+
+默认 `seInterval=3`，实测 4.47ms → 0.01ms。
+
+---
+
+### 新增：光源渲染开关（`lightShadowOff` / `lightBehindOff`）
+
+Performance Fix 有两个同名开关，但它的 Lua 实现是坏的：
+
+```lua
+local light = v.GetComponentString("LightComponent")
+light.CastShadows = false   -- attempt to index a nil value
+```
+
+`GetComponentString` 返回的是 `ItemComponent` 基类代理，取不到派生类的
+`CastShadows`。它默认值是 false，这条路径从来没执行过，作者自己也没发现。
+
+我们用 C# 直接操作（`LightComponent` 是 public class，属性带 setter）。
+
+**效果**：539 个光源不再投射阴影，卡顿帧的 `Draw` 从 84.5ms 降到 4.6~9.3ms，
+`D:Map:Lighting` 从 0.83ms 降到 0.29~0.43ms。
+
+**代价**：画面整体变亮，光影层次消失。看起来像「全局环境光」。
+
+两项都不改变 `LightComponent.Flicker`，所以 SAFS 夜视下的灯光闪烁行为不受影响。
+
+---
+
+### 新增：图形引擎上限（`visibleLightLimit` / `particleLimit`）
+
+引擎的 `GraphicsSettings` 有这些可调项：
+
+| 字段 | 作用 | 读取时机 |
+|---|---|---|
+`VisibleLightLimit` | 参与光照贴图计算的光源上限 | `LightManager.RenderLightMap` 每帧读 |
+`ParticleLimit` | 粒子总数上限 | `ParticleManager.Update` 每帧读 |
+`LightMapScale` | 光照贴图分辨率 | `CreateRenderTargets` 只读一次（需重启） |
+
+前两个改了当帧生效。默认 0 = 不干预，保留游戏自己的设置。
+
+---
+
+### 新增：柔性降质（`adaptiveQuality`）
+
+卡顿没法彻底消除，但可以让它「不那么突兀」。
+
+监测最近 120 帧（约 2 秒）的平均帧时间，每 2 秒评估一次：
+
+| 条件 | 动作 |
+|---|---|
+avg > 22ms（< 45 FPS） | 光照上限 -16、粒子上限 -100 |
+avg < 12ms（> 83 FPS） | 光照 +8、粒子 +50（不超过基线） |
+中间带 | 死区，不动 |
+
+调的是 `VisibleLightLimit` / `ParticleLimit`，每帧被引擎读取，改了当帧生效。
+
+用户感知从「画面卡住 100ms」变成「远景变简单了」。
+
+---
+
+### 新增：Server GC + 关卡加载后主动 GC
+
+**Server GC**（`System.GC.Server=true`）：
+
+工作站 GC 是单线程串行回收，在 3.2GB 的堆上每次 Gen1 停顿 30~50ms。
+Server GC 用 4 核并行回收，实测 Gen0 降了 70%、Gen1 降了 80%、堆还降了 500MB。
+
+**主动 GC**：
+
+关卡加载会一次性产生大量垃圾（prefab、纹理引用、临时对象），
+这些垃圾会活到 Gen1/Gen2，让游戏中的每次扫描都要处理。
+
+在物品数超过 500（关卡真加载了）后再等 20 秒，触发一次非压缩的后台 Full GC。
+
+**注意**：不要用 `compacting:true` —— 实测在 3.8GB 堆上做压缩要移动海量对象，
+触发瞬间产生了 143.8ms 和 500.0ms 两次大卡顿。
+
+---
+
+### 新增：实验性功能总开关（`experimental`）
+
+有 5 个功能能省一点，但代价不明确或者会和其他 mod 打架。它们被收在总开关后面：
+
+| 功能 | 可能的问题 |
+|---|---|
+**物品时间片**（`itemSpread`） | 和 Performance Fix / ProjectEP 等性能 mod 重复。它们也做 `mapEntityUpdateInterval`，叠加后物品可能 16 帧才更新一次。装填、修复、开关柜子会有肉眼可见延迟 |
+**缓存组件查找** | 模组运行时增删物品组件（改装、模块替换）时缓存不会自动失效。装配台可能显示旧的组件列表 |
+**缓存效果档位** | buff 强度剧变时（瞬间大量掉血）档位显示延迟 1~2 帧。依赖实时档位判定的 mod 可能逻辑错乱 |
+**缓存船体列表** | 潜艇破损/修复/改造时舱室列表会变，缓存可能过期。进水判定、压强调节可能短暂错误 |
+**柔性降质** | 画质动态变化，远景明暗可能跳动。不适合截图、录屏、直播 |
+
+护栏逻辑：只要 `experimental=0`，这 6 个键在加载时无条件归零，
+即使手动改 `AILod.cfg` 也绕不过。
+
+---
+
+### 修复：物品判定的三个误判
+
+这三个 bug 让 `itemSpread` 的节流率长期停在 32%，我们排查了三轮才逐个揪出来。
+
+#### ① `ItemContainer` 被当成关键设备
+
+潜艇上每个柜子、箱子、储物桶都是 `ItemContainer`。一艘潜艇几百个，
+加上原本的关键设备，实测 3358 个物品被判定为「每帧必须更新」，
+真正被分桶节流的只有 506 个。
+
+而且 `ItemContainer.Update`（IL=322）里调了 3 次 `Int32.ToString` 给 `SendSignal` 用：
+
+```
+3358 个容器 × 60 FPS × 3 个字符串 = 每秒 60 万个字符串分配
+```
+
+这是 GC 压力的主要来源之一。
+
+#### ② `Holdable` 判定过宽
+
+`Holdable` 组件只表示「这个物品能被拿起来」，不代表它现在正被拿着。
+
+潜艇上几百根电线、几十个氧气瓶、一堆弹药药品全都有 `Holdable`：
+
+```
+bluewire=459, redwire=121, steel=63, oxygentank=57,
+antibleeding1=331, antibleeding3=132, antidama1=108, antibiotics=101
+```
+
+改成只在 `ParentInventory.Owner is Character`（真的在某个角色身上）时才保护。
+
+#### ③ 药品被当成武器
+
+Barotrauma 用 `<MeleeWeapon>` 组件实现两种完全不同的东西：
+
+- **真近战武器** —— 有 damage / stun / affliction
+- **「对目标执行动作」** —— 绷带、药片、抗生素挂 `MeleeWeapon` 只是为了复用
+  攻击动作的判定流程，`Attack` 里的伤害字段全是 0
+
+而我们的判定是 `if (cn.EndsWith("Weapon")) return true` —— 一刀切。
+光药品就有 773 个被当成关键设备。
+
+改成额外验证 `DamageRange / Stun / StructureDamage / ItemDamage /
+LevelWallDamage` 任一 > 0，或者 `Afflictions` 非空。
+
+---
+
+### 修复：短命碰撞体的 Update
+
+浊心斯卡蒂的 `Skadi_Claymore` 用这种方式做碰撞检测：
+
+```xml
+<StatusEffect type="OnActive">
+  <Conditional Hitting="eq true" />
+  <SpawnItem identifier="colliderTides" />
+</StatusEffect>
+
+<Item identifier="colliderTides">
+  <Body radius="60" bodytype="Static" />
+  <StatusEffect type="OnSpawn" delay="0.02"><Remove /></StatusEffect>
+</Item>
+```
+
+每帧生成一个碰撞体、0.02 秒后自动销毁。战斗中多把武器同时挥砍，
+实测峰值 **213 个/秒**。
+
+每次都是完整的 `new Item()` + 物理体 + 组件 + 加入 ItemList → 移除 → Dispose。
+
+这些物品的 Update 完全没意义（它们只需要 Body 参与物理检测），
+所以在 `ItemUpdatePrefix` 开头加了一道判定：identifier 含 `collider`
+且不含 `shield`/`barrier` 的，直接跳过 Update。
+
+---
+
+### 修复：面板改参数不生效
+
+`ApplyDistance` 里有这样的结构：
+
+```lua
+if syncing then return end
+syncing = true
+...
+if distBox then distBox.Text = tostring(v) end   -- 面板关闭后这里抛异常
+SaveCfg()
+syncing = false                                   -- 抛了就永远到不了
+```
+
+`distBox.Text` 和 `distSlider.BarScrollValue` 在面板被关闭或控件被 GC 后会抛异常。
+一旦抛在 `syncing = false` 之前，这个标志就永久卡在 true，
+之后所有拖动都被开头的 `return` 吃掉。
+
+改成 `pcall` 包住整个函数体，`syncing = false` 放在 pcall 外面保证执行。
+
+---
+
+### 修复：勾选框「关掉了又弹回来」
+
+```lua
+tb.OnSelected = function ()
+    cb(tb.State == GUIComponent.ComponentState.Selected)   -- GUIComponent 是 nil
+end
+```
+
+`GUIComponent` 这个静态类只在 `00_easysettings.lua` 里以 local 声明过，跨文件取不到。
+回调一崩，cfg 就没更新，重开面板还是原来的勾选状态。
+
+改成用闭包变量自己维护状态，完全不读 GUI 的东西：
+
+```lua
+local cur = state == true
+tb.OnSelected = function ()
+    cur = not cur
+    pcall(function() tb.Selected = cur end)
+    pcall(function() cb(cur) end)
+end
+```
+
+---
+
+### 修复：灯光开关的还原和重开
+
+**问题一：关了还很亮**
+
+```csharp
+if (_lightShadowOff == 0 && _lightBehindOff == 0) return;   // 关掉后直接跳过
+_lightDoneById[iid] = true;
+lc.CastShadows = false;      // 设了就没人改回来
+```
+
+设了 false 之后标记永真，用户取消勾选时代码直接 return ——
+那 539 个灯保持 false，面板显示未勾选但效果还在。
+
+新增 `_lightOrigShadowById` / `_lightOrigBehindById` 记录原始值，
+关掉时调 `RevertAllLights()` 还原。
+
+**问题二：重开失效**
+
+还原了值但没清 `_lightDoneById`，再次勾选时所有灯都被跳过。
+
+改成重扫和还原时都清空标记。
+
+---
+
+### 修复：周期性卡顿
+
+日志统计发现卡顿间隔集中在 1~2 秒（占 72%），其中 32.5% 是 500ms 整
+（MonoGame 的 `Game.MaxElapsedTime` 截断，真实卡顿可能更长）。
+
+时间戳 `02:53:27 → 33 → 39 → 45 → 51 → 57` 严格每 6 秒一次，
+正好对上 `SweepLights` 的 300 帧（50 FPS × 6 秒）。
+
+| 任务 | 原周期 | 改成 |
+|---|---|---|
+`SweepLights` | 每 300 帧（6 秒）全量扫 7000 个物品 | **开关变化才扫 + 30 秒兜底 + 分批 800 个** |
+`Rescan` | 1200ms | **3000ms** |
+`ClearPriorityItem` | 每 4 轮 | **每 8 轮（24 秒）** |
+`CheckCfgReload` | 5 秒轮询 | **FileSystemWatcher 事件驱动** |
+
+---
+
+### 修复：`_allInstances` 内存泄漏
+
+```csharp
+private static readonly HashSet<StatusEffect> _allInstances = new HashSet<StatusEffect>();
+
+// SampleSignature 里（每 64 次调用一次）
+_allInstances.Add(se);   // 从来不清理
+```
+
+`ApplyStatusEffects` 140 万次调用 / 30 秒 ÷ 64 = 21875 次 Add/30 秒。
+HashSet 持有强引用，这些对象永远不回收。
+
+49 分钟下来就是 214 万个 `StatusEffect` 被钉在堆上 ——
+这才是堆从 2.2GB 涨到 3.8GB 的真正原因。
+
+改成每 30 秒 `DumpStats` 后清空（`.NET` 的 `Clear()` 不释放桶数组，
+所以不会反复 rehash），并加 50000 上限保护。
+
+---
+
+### 修复：配置生效延迟 20 秒 → 0.3 秒
+
+上一版为了减少磁盘 IO，把 `CheckCfgReload` 的轮询间隔从 5 秒拉长到 20 秒，
+代价是改完面板要等 20 秒才生效。
+
+正确做法不是加长轮询，是去掉轮询：用 `FileSystemWatcher` 监听文件，
+事件触发时只置一个 volatile 脏标记，主线程 `Maintain` 里看到标记、
+且距事件已过 300ms（防抖，因为 `SaveCfg` 可能分两次写）就重载。
+
+保留 60 秒兜底轮询，watcher 失效的环境（网络盘、被安全软件拦截）靠它保底。
+
+---
+
+### 隐私说明
+
+**没有任何联网代码**：`HttpClient` / `WebRequest` / `WebClient` / `Socket` /
+`TcpClient` / `UdpClient` / `DownloadString` / `UploadString` —— 全文件 0 处。
+
+**不读取任何用户标识**：`Environment.UserName` / `MachineName` / `Dns.GetHostName` /
+WMI 查询 / 注册表 / MAC / 序列号 / IPAddress —— 0 处。
+
+**文件写入清单**：
+
+| 文件 | 触发条件 | 路径 |
+|---|---|---|
+`AILod.cfg` | 首次启动 / 面板改配置 | mod 目录 |
+`AILod_diag.log` | **`diag>=1` 才写** | mod 目录 |
+`StatusThrottle_diag.log` | **`diag>=1` 才写** | mod 目录 |
+`cl_report.txt` | **仅用户主动输入 `cl_report` 命令** | mod 目录优先 |
+
+这一版修掉了一个疏漏：`AILodPlugin.Initialize()` 里原来有一处无条件的
+`File.WriteAllText("AILod_diag.log")`，执行时配置还没读，`_diagLevel` 还是默认 0，
+导致 `diag=0` 的用户每次启动都会被生成一个日志文件。已移到 `OnLoadCompleted`
+并加上 `if (_diagLevel >= 1)` 判断。
+
+---
+
+### 兼容性变更
+
+**与 Performance Fix 的关系**：
+
+排查中发现我们一直在拖后腿 —— `xsperffix.lua` 因为检测时机太早，
+经常误判成「没有 Performance Fix」，然后把自己的间隔写进引擎：
+
+```
+我们设：mapEntityUpdateInterval=3、AccumulatorMax=80ms
+PF 设：mapEntityUpdateInterval=4、AccumulatorMax=100ms
+```
+
+3 比 4 更频繁，80ms 比 100ms 更激进 —— 等于让引擎干更多活。
+
+后来按用户要求回退了这部分适配代码，改成完全依赖 `DetectEnv()` 的原有判断。
+Performance Fix 卸载后，`itemSpread` 也没必要开了（它本来就是为了在 PF 的
+4 帧间隔基础上再分桶，两者叠加会变成 16 帧一次），所以默认关闭。
+
+**与 Server GC 的关系**：如果内存吃紧（< 12GB 可用），
+Server GC 可能反而更慢（堆会膨胀），可以在 `runtimeconfig.json` 里改回 `false`。
+
+---
+
+### 默认配置
+
+对齐到实测有效的值：
+
+| 配置项 | 默认值 | 说明 |
+|---|---|---|
+`farRadius` | 1510 | 超过此距离的站桩 AI 才降频 |
+`idleInterval` | 0.35 | 降频后的更新间隔（秒） |
+`statusMode` | medium | 多拦 OnActive，排除 30 类设备 |
+`targetInterval` | 5 | 敌人每 5 帧重新找一次目标 |
+`projInterval` | 3 | 表现层每 3 帧刷新一次 |
+`applyInterval` | 3 | 角色状态效果每 3 帧结算一次 |
+`seInterval` | 3 | StatusEffect.UpdateAll 每 3 帧一次 |
+`lightShadowOff` | 1 | 关闭光源阴影投射 |
+`lightBehindOff` | 1 | 关闭潜艇背光渲染 |
+`adaptiveQuality` | 1 | 柔性降质 |
+`experimental` | 1 | 允许实验性功能 |
+`itemSpread` | 0 | 物品时间片（关闭，见上文） |
+`cacheItemComponent` | 0 | 缓存组件查找（关闭） |
+`cacheActiveEffect` | 0 | 缓存效果档位（关闭） |
+`cacheHulls` | 0 | 缓存船体列表（关闭） |
+`cachePlayerDist` | 1 | 距离缓存（开启，原版 O(n²) 遍历） |
+`diag` | 0 | 诊断全关 |
+
+---
 ## 1.4.1
 
 这一版全是 bug 修复，没有新功能。修的是 1.4.0 上线后暴露的问题。
