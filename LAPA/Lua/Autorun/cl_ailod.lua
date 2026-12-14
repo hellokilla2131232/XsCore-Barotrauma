@@ -51,15 +51,15 @@ local CFG_PATH = GetCfgPath()
 local CFG_FILE = CFG_PATH
 
 -- 模组版本（发版时由 .github/scripts/bump-version.ps1 自动同步，别手改）
-local MOD_VERSION = "1.4.1"
+local MOD_VERSION = "1.5.0"
 
 local defaults = {
-    farRadius      = 2000,
-    idleInterval   = 0.25,
+    farRadius      = 1510,
+    idleInterval   = 0.35,
     enabled        = true,
     combatAuto     = true,    -- 战斗时自动缩小远场半径
-    statusMode     = "safe",  -- StatusEffect 节流强度：safe / medium（默认 safe，可在面板切）
-    targetInterval = 3,       -- 目标重算间隔（帧），1=每帧
+    statusMode     = "medium", -- StatusEffect 节流强度：safe / medium
+    targetInterval = 5,       -- 目标重算间隔（帧），1=每帧
     itemsCacheTtl  = 0.50,    -- 物品表缓存 TTL（秒）
     behaviorExempt = 1,       -- 1=可手持/武器/引信 的效果不节流
     payloadExempt  = 1,       -- 1=带伤害/爆炸的效果不节流
@@ -68,14 +68,14 @@ local defaults = {
     modAttrib      = 0,       -- 1=启用模组级耗时归因（排查用）
     diag           = 0,       -- 诊断等级 0=关(默认，不写任何日志文件) 1=基础 2=全量
     applyInterval  = 3,       -- Character.ApplyStatusEffects 帧节流：0/1=关 N=每N帧一次
-    seInterval     = 0,       -- StatusEffect.UpdateAll 帧节流：0/1=关 N=每N帧一次
-    lightShadowOff = 0,       -- 1=关闭光源的阴影投射（只影响渲染，不影响灯光闪烁）
-    lightBehindOff = 0,       -- 1=关闭潜艇背光渲染（只影响外围视角）
+    seInterval     = 3,       -- StatusEffect.UpdateAll 帧节流：0/1=关 N=每N帧一次
+    lightShadowOff = 1,       -- 1=关闭光源的阴影投射（只影响渲染，不影响灯光闪烁）
+    lightBehindOff = 1,       -- 1=关闭潜艇背光渲染（只影响外围视角）
     visibleLightLimit = 0,    -- 0=不干预 16~512=参与光照贴图的光源上限
     particleLimit = 0,        -- 0=不干预 16~5000=粒子总数上限
-    adaptiveQuality = 0,      -- 0=关 1=柔性自适应（卡了自动降质）
-    experimental   = 0,       -- 0=关闭实验性功能（默认）1=允许实验性功能
-    projInterval  = 2,       -- Character.UpdateProjSpecific 帧节流：0/1=关 N=每N帧
+    adaptiveQuality = 1,      -- 1=柔性自适应（卡了自动降质，默认开）
+    experimental   = 1,       -- 1=允许实验性功能（默认开启，见面板说明）
+    projInterval  = 3,       -- Character.UpdateProjSpecific 帧节流：0/1=关 N=每N帧
     cacheItemComponent = 0,    -- 1=缓存 Item.GetComponent<T> 结果
     cacheActiveEffect  = 0,    -- 1=缓存 Affliction.GetActiveEffect 档位
     cacheHulls         = 0,    -- 1=缓存 Submarine.GetHulls
