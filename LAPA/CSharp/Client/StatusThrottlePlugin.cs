@@ -694,7 +694,6 @@ namespace LAPA.StatusThrottle
             _lightDoneById = new bool[ItemIdSlots];
             _lightOrigShadowById = new byte[ItemIdSlots];
             _lightOrigBehindById = new byte[ItemIdSlots];
-            _firstSeenById = new bool[ItemIdSlots];
             _itemArraysReady = true;
         }
 
@@ -1130,262 +1129,41 @@ namespace LAPA.StatusThrottle
         // 0.02 秒后就没了。跳过它们的 Update 能省下大量开销。
         private static readonly System.Collections.Generic.HashSet<string> _ephemeralColliders
             = new System.Collections.Generic.HashSet<string>(StringComparer.OrdinalIgnoreCase);
-
-        // ---------- 通用「高周转物品」自动识别 ----------
-        //
-        // 硬编码 collider 关键词只能覆盖斯卡蒂那一个 mod。
-        // 别的 mod 可能用 fx_temp / hitbox_proxy / proxy_hit 之类的命名，
-        // 靠关键词永远漏。
-        //
-        // 换一个不依赖名字的判据：周转率 = 30 秒内的生成次数 ÷ 当前存活数。
-        //
-        //   普通物品    生成 100 次，存活 80 个  → 1.25    正常
-        //   短命碰撞体  生成 6400 次，存活 3 个  → 2133    自动识别
-        //
-        // 只要周转率 > 20 且生成数 > 50，就认定是「出生即销毁」的临时物体，
-        // 自动加进 _ephemeralColliders，跳过它们的 Update。
-        //
-        // 每 30 秒重新统计一次（和 DumpStats 同周期），窗口滑动，
-        // 物品不再刷屏后会自动从名单里移出去。
-        private static bool[] _firstSeenById;
-        private static long _ephemeralAutoMarked;
-
-        // ---------- 高周转物品识别：数量波动法 ----------
-        //
-        // 试过三种办法都失败：
-        //   ① ID 计数        —— Barotrauma 的物品 ID 会复用
-        //                       （生成 → 0.02 秒销毁 → 下一个物品拿同一 ID）
-        //   ② 构造函数 patch —— Harmony 对 .ctor 报 IL Compile Error
-        //   ③ 「从 0 变非 0」采样 —— colliderTides 生命周期 0.02 秒，
-        //                       比 0.5 秒的采样间隔还短，永远采不到
-        //
-        // 最终用「数量波动量」判断：每 0.5 秒采样一次每个 prefab 的存活数，
-        // 累计 |本次 - 上次|。生成销毁越频繁，累计波动越大。
-        //
-        //   普通物品    30 秒波动 ~20，平均存活 ~50  → 比值 0.4
-        //   短命碰撞体  30 秒波动 ~2000，平均存活 ~3 → 比值 667
-        //
-        // 比值 >= 20 就是高周转，加进 _ephemeralColliders 跳过 Update。
-        private static readonly System.Collections.Generic.Dictionary<string, int> _prefabPrevAlive
-            = new System.Collections.Generic.Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
-        private static readonly System.Collections.Generic.Dictionary<string, int> _prefabAliveNow
-            = new System.Collections.Generic.Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
-        private static readonly System.Collections.Generic.Dictionary<string, long> _prefabChurn
-            = new System.Collections.Generic.Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
-        private static readonly System.Collections.Generic.Dictionary<string, long> _prefabAliveSum
-            = new System.Collections.Generic.Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
-        private static readonly System.Collections.Generic.Dictionary<string, int> _prefabSamples
-            = new System.Collections.Generic.Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
-        private static float _prefabSampleAt;
-
         // ---------- 关卡加载后的主动 GC ----------
         //
-        // 日志显示运行中的 Update 已经很好（1.6~26ms），但帧时还是 88~174ms。
-        // 归因覆盖只有 5~15%，剩下 85~95% 全是 GC 停顿。
-        //
-        //     GC: Gen0 每秒 55~80 次，Gen1 每秒 5~10 次，堆 2.2GB
-        //
         // 关卡加载会一次性产生大量垃圾（prefab、纹理引用、临时对象），
-        // 这些垃圾会活到 Gen1/Gen2，让它们在游戏中的每次扫描都要处理。
+        // 这些垃圾会活到 Gen1/Gen2，让游戏中的每次扫描都要处理。
+        // 所以在加载完成、物品数稳定之后主动做一次 Full GC。
         //
-        // 所以在加载完成、物品数稳定之后主动做一次 Full GC，
-        // 把堆压到最小。之后游戏中的 Gen1/Gen2 只要扫很小的堆，
-        // 停顿自然就短了。
-        //
-        // 用 blocking:false + compacting:true，在后台线程做，不卡画面。
+        // 不要用 compacting:true —— 实测在 3.8GB 堆上做压缩要移动海量对象，
+        // 触发瞬间产生了 143.8ms 和 500.0ms 两次大卡顿。
         private static float _levelLoadedAt;
         private static bool _initialGcFired;
-		private static int _initialGcFrames;
 
-        /// <summary>
-        /// 关卡加载完成后触发一次主动 Full GC。
-        ///
-        /// 触发条件：物品数超过 500（说明关卡真的加载了）之后再等 20 秒，
-        /// 让 mod 的初始化、潜艇生成、纹理加载都跑完，然后清一次。
-        ///
-        /// 只在每个游戏进程里做一次 —— 反复做反而会拖慢。
-        /// </summary>
         private static void TryInitialGc(float now)
         {
             if (_initialGcFired) return;
 
             int cnt = 0;
             try { cnt = Item.ItemList.Count; } catch { }
+            if (cnt < 500) return;
 
-            // 等关卡真正加载（物品数上来）
-            if (cnt < 500) { _initialGcFrames = 0; return; }
-
-            if (_levelLoadedAt <= 0f)
-            {
-                _levelLoadedAt = now;
-                return;
-            }
-
+            if (_levelLoadedAt <= 0f) { _levelLoadedAt = now; return; }
             if (now - _levelLoadedAt < 20f) return;
 
             _initialGcFired = true;
             try
             {
                 long before = GC.GetTotalMemory(false);
-
-                // 【不要用 compacting: true】
-                // 实测在 3.8GB 的堆上做压缩，要移动海量对象，
-                // 触发瞬间产生了 143.8ms 和 500.0ms 两次大卡顿。
-                // 去掉压缩后只做标记-清除，虽然堆会有碎片，但不会卡。
-                //
-                // blocking: false 让它在后台线程做，主线程继续跑。
-                // 注意：GetTotalMemory 在 GC 完成前读的是旧值，
-                // 所以这里的 before/after 只作参考，真实效果要看后续的 GC停顿行。
                 GC.Collect(2, GCCollectionMode.Optimized, blocking: false, compacting: false);
-
                 long after = GC.GetTotalMemory(false);
-                Diag(string.Format("主动GC | 已请求后台回收（不压缩）| 请求前托管堆 {0:F0}MB | 请求后读数 {1:F0}MB（后台完成后才会真正下降）",
+                Diag(string.Format("主动GC | 已请求后台回收 | 请求前 {0:F0}MB | 请求后读数 {1:F0}MB",
                     before / 1048576.0, after / 1048576.0));
             }
-            catch (Exception e)
-            {
-                Diag("主动GC | 失败: " + e.Message);
-            }
+            catch (Exception e) { Diag("主动GC | 失败: " + e.Message); }
         }
 
-        /// <summary>
-        /// 每 0.5 秒采样一次每个 prefab 的存活数，累计波动量和存活总和。
-        /// 遍历一次 Item.ItemList（7000+ 个）约 0.3ms，每 0.5 秒一次可忽略。
-        /// </summary>
-        private static void SamplePrefabChurn(float now)
-        {
-            if (now - _prefabSampleAt < 0.5f) return;
-            _prefabSampleAt = now;
 
-            try
-            {
-                var list = Item.ItemList;
-                if (list == null) return;
-
-                _prefabAliveNow.Clear();
-                for (int i = 0; i < list.Count; i++)
-                {
-                    var it = list[i];
-                    if (it == null || it.Removed) continue;
-                    try
-                    {
-                        var pf = it.Prefab;
-                        if (pf == null || pf.Identifier == null) continue;
-                        string k = pf.Identifier.Value;
-                        if (string.IsNullOrEmpty(k)) continue;
-                        int c;
-                        _prefabAliveNow.TryGetValue(k, out c);
-                        _prefabAliveNow[k] = c + 1;
-                    }
-                    catch { }
-                }
-
-                foreach (var kv in _prefabAliveNow)
-                {
-                    string k = kv.Key;
-                    int nowCnt = kv.Value;
-
-                    int prev;
-                    _prefabPrevAlive.TryGetValue(k, out prev);
-                    if (prev == 0) prev = nowCnt;   // 首次采样不算波动
-
-                    long churn;
-                    _prefabChurn.TryGetValue(k, out churn);
-                    _prefabChurn[k] = churn + Math.Abs(nowCnt - prev);
-
-                    long sum;
-                    _prefabAliveSum.TryGetValue(k, out sum);
-                    _prefabAliveSum[k] = sum + nowCnt;
-
-                    int samples;
-                    _prefabSamples.TryGetValue(k, out samples);
-                    _prefabSamples[k] = samples + 1;
-                }
-
-                // 上一轮有、这一轮全没了的，整批销毁也算一次波动
-                foreach (var kv in _prefabPrevAlive)
-                {
-                    if (kv.Value > 0 && !_prefabAliveNow.ContainsKey(kv.Key))
-                    {
-                        long churn;
-                        _prefabChurn.TryGetValue(kv.Key, out churn);
-                        _prefabChurn[kv.Key] = churn + kv.Value;
-                    }
-                }
-
-                _prefabPrevAlive.Clear();
-                foreach (var kv in _prefabAliveNow) _prefabPrevAlive[kv.Key] = kv.Value;
-            }
-            catch { }
-        }
-
-        /// <summary>
-        /// 每 30 秒结算一次：算每个 prefab 的「波动量 ÷ 平均存活」比值，
-        /// 比值高的标记为高周转物品，并跳过它们的 Update。窗口滑动。
-        /// </summary>
-        private static void DetectHighTurnoverPrefabs()
-        {
-            try
-            {
-                if (_prefabChurn.Count == 0) return;
-
-                var sb = new System.Text.StringBuilder();
-                int newlyMarked = 0;
-
-                foreach (var kv in _prefabChurn)
-                {
-                    string k = kv.Key;
-                    long churn = kv.Value;
-
-                    int samples;
-                    _prefabSamples.TryGetValue(k, out samples);
-                    if (samples < 10) continue;   // 采样太少，数据不可靠
-
-                    long sum;
-                    _prefabAliveSum.TryGetValue(k, out sum);
-                    double avgAlive = sum / (double)samples;
-                    if (avgAlive < 1.0) avgAlive = 1.0;
-
-                    double ratio = churn / avgAlive;
-
-                    if (ratio >= 20.0 && churn >= 50)
-                    {
-                        if (_ephemeralColliders.Add(k))
-                        {
-                            newlyMarked++;
-                            _ephemeralAutoMarked++;
-                        }
-                        if (sb.Length < 600)
-                        {
-                            if (sb.Length > 0) sb.Append(", ");
-                            sb.Append(k)
-                              .Append(":波动").Append(churn)
-                              .Append("/均存").Append(avgAlive.ToString("F1"))
-                              .Append("/x").Append(ratio.ToString("F0"));
-                        }
-                    }
-                    else
-                    {
-                        _ephemeralColliders.Remove(k);   // 不刷屏了，恢复 Update
-                    }
-                }
-
-                if (newlyMarked > 0)
-                {
-                    Diag("高周转物品 | 新增标记 " + newlyMarked + " 个（累计 " + _ephemeralAutoMarked + "）| " + sb.ToString());
-                }
-                else if (sb.Length > 0)
-                {
-                    Diag("高周转物品 | 本周期 " + sb.ToString());
-                }
-
-                // 窗口滑动：清零重新统计
-                _prefabChurn.Clear();
-                _prefabAliveSum.Clear();
-                _prefabSamples.Clear();
-            }
-            catch { }
-        }
 
         /// <summary>
         /// 判断是不是「出生即销毁的临时碰撞体」。
@@ -4549,7 +4327,6 @@ namespace LAPA.StatusThrottle
                 ApplyGraphicsTweaks();
                 AdaptiveQualityAdjust(now);
                 TryInitialGc(now);
-                SamplePrefabChurn(now);
                 SweepLights();
                 if (now - _lastStatsAt > 30f)
                 {
@@ -4636,8 +4413,6 @@ namespace LAPA.StatusThrottle
             // 顺带输出调用缓存命中率（CacheExtPlugin 若未启用则内部自动跳过）
             try { global::LAPA.CacheExtPlugin.Report(); } catch { }
 
-            // 每 30 秒结算一次高周转物品（和统计同周期，窗口滑动）
-            DetectHighTurnoverPrefabs();
 
             Diag2("探针 | AddNearbyTargets " + NearbySummary());
             Diag2("探针 | " + AffSummary());
