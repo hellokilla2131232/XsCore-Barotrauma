@@ -336,7 +336,8 @@ namespace LAPA.StatusThrottle
         private static readonly Dictionary<string, string> _sigCache = new Dictionary<string, string>();
         private static readonly Dictionary<string, long> _bySig = new Dictionary<string, long>();
         private static readonly Dictionary<string, long> _blockedBySig = new Dictionary<string, long>();
-        private static readonly HashSet<StatusEffect> _allInstances = new HashSet<StatusEffect>();
+        // 预分配容量避免反复扩容（每 30 秒清空，峰值约 2 万个）
+        private static readonly HashSet<StatusEffect> _allInstances = new HashSet<StatusEffect>(30000);
 
         // ---------- 诊断日志 ----------
         private static string _diagPath;
@@ -4567,7 +4568,9 @@ namespace LAPA.StatusThrottle
         {
             try
             {
-                _allInstances.Add(se);
+                // 上限保护：万一 DumpStats 因为某种原因没跑（比如 diag=0），
+                // 也不至于无限增长。超过 5 万就停手，下一轮统计会清空。
+                if (_allInstances.Count < 50000) _allInstances.Add(se);
                 string sig = BuildSignature(se, entity);
                 long cur;
                 _bySig.TryGetValue(sig, out cur);
@@ -4612,6 +4615,23 @@ namespace LAPA.StatusThrottle
             // 每轮统计后清零节流计数，看的是「这一个统计周期内的比例」
             _applyThrottleRun = 0;
             _applyThrottleSkip = 0;
+
+            // 【关键修复】清空诊断集合，否则无限增长
+            //
+            // _allInstances 在 SampleSignature 里每次都 Add（每 64 次调用一次），
+            // 实测 140 万次调用 / 30 秒 → 21875 次 Add/30 秒。
+            // HashSet 持有 StatusEffect 的强引用，这些对象永远不被回收，
+            // 堆一路涨到 3.8GB，Gen1/Gen2 每次都要扫这么大的堆。
+            //
+            // 上面第 4608 行已经取过 .Count 了，这里清空不影响本周期输出。
+            // .NET 的 Clear() 不会释放已分配的桶数组，所以不会反复 rehash。
+            try
+            {
+                _allInstances.Clear();
+                _bySig.Clear();
+                _blockedBySig.Clear();
+            }
+            catch { }
 
             // 顺带输出调用缓存命中率（CacheExtPlugin 若未启用则内部自动跳过）
             try { global::LAPA.CacheExtPlugin.Report(); } catch { }
