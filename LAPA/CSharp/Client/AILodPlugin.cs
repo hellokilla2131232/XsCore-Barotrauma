@@ -242,16 +242,12 @@ namespace LAPA.AILod
         {
             LuaCsLogger.Log("[LAPA-AILod] Initialize 被调用");
 
-            // 清空上一次的诊断日志
-            try
-            {
-                string dir0 = Path.GetDirectoryName(ConfigPath);
-                if (string.IsNullOrEmpty(dir0)) dir0 = ".";
-                File.WriteAllText(Path.Combine(dir0, "AILod_diag.log"),
-                    $"=== LAPA 启动 {DateTime.Now:yyyy-MM-dd HH:mm:ss} ===\n",
-                    new UTF8Encoding(false));
-            }
-            catch { }
+            // 【不要在这里写日志】
+            // 这里执行时配置还没读（配置在 OnLoadCompleted → EnsureDefaultConfig 里读），
+            // _diagLevel 还是默认值 0，无法判断用户是否关闭了诊断。
+            // 原来在这里无条件 File.WriteAllText("AILod_diag.log")，
+            // 结果就是 diag=0 的用户每次启动都会被生成一个日志文件。
+            // 清空/写启动横幅的动作移到 OnLoadCompleted 里做，那里 diag 已经读出来了。
             Diag("Initialize 完成");
             _harmony = new Harmony("lapa.ailod");
         }
@@ -268,6 +264,21 @@ namespace LAPA.AILod
         public void OnLoadCompleted()
         {
             EnsureDefaultConfig();
+
+            // 只有开启了诊断才碰日志文件。
+            // diag=0（默认）时这里什么都不做 —— 玩家目录里不会出现 AILod_diag.log。
+            if (_diagLevel >= 1)
+            {
+                try
+                {
+                    string dir0 = Path.GetDirectoryName(ConfigPath);
+                    if (string.IsNullOrEmpty(dir0)) dir0 = ".";
+                    File.WriteAllText(Path.Combine(dir0, "AILod_diag.log"),
+                        $"=== LAPA 启动 {DateTime.Now:yyyy-MM-dd HH:mm:ss} ===\n",
+                        new UTF8Encoding(false));
+                }
+                catch { }
+            }
 
             Diag($"OnLoadCompleted 开始 | 配置路径={ConfigPath}");
             PatchAll();
