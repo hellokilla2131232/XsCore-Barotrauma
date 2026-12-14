@@ -1226,10 +1226,19 @@ namespace LAPA.StatusThrottle
             try
             {
                 long before = GC.GetTotalMemory(false);
-                // 后台压缩 GC：不阻塞主线程，但会真正回收并压缩堆
-                GC.Collect(2, GCCollectionMode.Optimized, blocking: false, compacting: true);
+
+                // 【不要用 compacting: true】
+                // 实测在 3.8GB 的堆上做压缩，要移动海量对象，
+                // 触发瞬间产生了 143.8ms 和 500.0ms 两次大卡顿。
+                // 去掉压缩后只做标记-清除，虽然堆会有碎片，但不会卡。
+                //
+                // blocking: false 让它在后台线程做，主线程继续跑。
+                // 注意：GetTotalMemory 在 GC 完成前读的是旧值，
+                // 所以这里的 before/after 只作参考，真实效果要看后续的 GC停顿行。
+                GC.Collect(2, GCCollectionMode.Optimized, blocking: false, compacting: false);
+
                 long after = GC.GetTotalMemory(false);
-                Diag(string.Format("主动GC | 关卡加载后清理 | 触发前托管堆 {0:F0}MB → 触发后 {1:F0}MB",
+                Diag(string.Format("主动GC | 已请求后台回收（不压缩）| 请求前托管堆 {0:F0}MB | 请求后读数 {1:F0}MB（后台完成后才会真正下降）",
                     before / 1048576.0, after / 1048576.0));
             }
             catch (Exception e)
