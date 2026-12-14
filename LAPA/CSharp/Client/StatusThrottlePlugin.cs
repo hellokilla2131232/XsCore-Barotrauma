@@ -1177,6 +1177,67 @@ namespace LAPA.StatusThrottle
             = new System.Collections.Generic.Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         private static float _prefabSampleAt;
 
+        // ---------- 关卡加载后的主动 GC ----------
+        //
+        // 日志显示运行中的 Update 已经很好（1.6~26ms），但帧时还是 88~174ms。
+        // 归因覆盖只有 5~15%，剩下 85~95% 全是 GC 停顿。
+        //
+        //     GC: Gen0 每秒 55~80 次，Gen1 每秒 5~10 次，堆 2.2GB
+        //
+        // 关卡加载会一次性产生大量垃圾（prefab、纹理引用、临时对象），
+        // 这些垃圾会活到 Gen1/Gen2，让它们在游戏中的每次扫描都要处理。
+        //
+        // 所以在加载完成、物品数稳定之后主动做一次 Full GC，
+        // 把堆压到最小。之后游戏中的 Gen1/Gen2 只要扫很小的堆，
+        // 停顿自然就短了。
+        //
+        // 用 blocking:false + compacting:true，在后台线程做，不卡画面。
+        private static float _levelLoadedAt;
+        private static bool _initialGcFired;
+		private static int _initialGcFrames;
+
+        /// <summary>
+        /// 关卡加载完成后触发一次主动 Full GC。
+        ///
+        /// 触发条件：物品数超过 500（说明关卡真的加载了）之后再等 20 秒，
+        /// 让 mod 的初始化、潜艇生成、纹理加载都跑完，然后清一次。
+        ///
+        /// 只在每个游戏进程里做一次 —— 反复做反而会拖慢。
+        /// </summary>
+        private static void TryInitialGc(float now)
+        {
+            if (_initialGcFired) return;
+
+            int cnt = 0;
+            try { cnt = Item.ItemList.Count; } catch { }
+
+            // 等关卡真正加载（物品数上来）
+            if (cnt < 500) { _initialGcFrames = 0; return; }
+
+            if (_levelLoadedAt <= 0f)
+            {
+                _levelLoadedAt = now;
+                return;
+            }
+
+            if (now - _levelLoadedAt < 20f) return;
+
+            _initialGcFired = true;
+            try
+            {
+                long before = GC.GetTotalMemory(false);
+                // 后台压缩 GC：不阻塞主线程，但会真正回收并压缩堆
+                GC.Collect(2, GCCollectionMode.Optimized, blocking: false, compacting: true);
+                long after = GC.GetTotalMemory(false);
+                Diag(string.Format("主动GC | 关卡加载后清理 | 触发前托管堆 {0:F0}MB → 触发后 {1:F0}MB",
+                    before / 1048576.0, after / 1048576.0));
+            }
+            catch (Exception e)
+            {
+                Diag("主动GC | 失败: " + e.Message);
+            }
+        }
+
         /// <summary>
         /// 每 0.5 秒采样一次每个 prefab 的存活数，累计波动量和存活总和。
         /// 遍历一次 Item.ItemList（7000+ 个）约 0.3ms，每 0.5 秒一次可忽略。
@@ -4477,6 +4538,7 @@ namespace LAPA.StatusThrottle
                 CheckCfgReload(now);
                 ApplyGraphicsTweaks();
                 AdaptiveQualityAdjust(now);
+                TryInitialGc(now);
                 SamplePrefabChurn(now);
                 SweepLights();
                 if (now - _lastStatsAt > 30f)
