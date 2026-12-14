@@ -74,6 +74,7 @@ local defaults = {
     visibleLightLimit = 0,    -- 0=不干预 16~512=参与光照贴图的光源上限
     particleLimit = 0,        -- 0=不干预 16~5000=粒子总数上限
     adaptiveQuality = 0,      -- 0=关 1=柔性自适应（卡了自动降质）
+    experimental   = 0,       -- 0=关闭实验性功能（默认）1=允许实验性功能
     projInterval  = 2,       -- Character.UpdateProjSpecific 帧节流：0/1=关 N=每N帧
     cacheItemComponent = 0,    -- 1=缓存 Item.GetComponent<T> 结果
     cacheActiveEffect  = 0,    -- 1=缓存 Affliction.GetActiveEffect 档位
@@ -265,7 +266,7 @@ local function SaveCfg()
     local order = {
         "farRadius", "idleInterval", "enabled", "combatAuto", "statusMode",
         "targetInterval", "itemsCacheTtl", "behaviorExempt", "payloadExempt",
-        "itemSpread", "itemSpreadAccum", "modAttrib", "diag", "applyInterval", "projInterval", "seInterval", "lightShadowOff", "lightBehindOff", "visibleLightLimit", "particleLimit", "adaptiveQuality", "cacheItemComponent", "cacheActiveEffect", "cacheHulls", "cachePlayerDist", "playerDistFrames",
+        "itemSpread", "itemSpreadAccum", "modAttrib", "diag", "applyInterval", "projInterval", "seInterval", "lightShadowOff", "lightBehindOff", "visibleLightLimit", "particleLimit", "adaptiveQuality", "experimental", "cacheItemComponent", "cacheActiveEffect", "cacheHulls", "cachePlayerDist", "playerDistFrames",
     }
     for _, k in ipairs(order) do
         if cfg[k] ~= nil then
@@ -310,6 +311,34 @@ local function SaveCfg()
 end
 
 LoadCfg()
+
+-- ===================== 实验性功能护栏 =====================
+--
+-- 有些功能能省一点，但代价不明确、或者会和其他 mod 打架。
+-- 把它们收在 experimental 后面，默认全部关闭。
+--
+-- 为什么要在 LoadCfg 之后无条件跑一次：
+--   用户可能手动改 AILod.cfg 把 itemSpread=4 写进去，绕过面板。
+--   这里做一道兜底，只要 experimental=0，就无条件归零。
+--
+-- 面板上关闭 experimental 时也会调用同一个函数，保证当场生效。
+local EXPERIMENTAL_KEYS = {
+    "itemSpread",          -- 物品时间片
+    "itemSpreadAccum",     -- 时间累积补偿
+    "cacheItemComponent",  -- 缓存组件查找
+    "cacheActiveEffect",   -- 缓存效果档位
+    "cacheHulls",          -- 缓存船体列表
+    "adaptiveQuality",     -- 柔性降质
+}
+
+local function EnforceExperimentalGuard()
+    if (cfg.experimental or 0) ~= 0 then return end
+    for _, k in ipairs(EXPERIMENTAL_KEYS) do
+        cfg[k] = 0
+    end
+end
+
+EnforceExperimentalGuard()
 
 ---------------------------------------------------------------------
 -- GUI 面板
@@ -688,36 +717,6 @@ local function BuildAdvancedPanel()
         piSlider = easySettings.Slider(content, 0, 8, function (v) ApplyPi(v, true) end, cfg.projInterval or 2)
         piLabel = T(PiText(cfg.projInterval or 2), 0.03)
 
-        -------------------------------------------------------------
-        -- 物品更新间隔（itemSpread）
-        -------------------------------------------------------------
-        -- 为什么放在「表现层节流」后面：它们同一类 ——
-        -- 都是「看不见的优化，调错了才感觉到副作用」。
-        -- 基础面板那几项（远场/间隔）调错立刻能看出来，不适合放这个。
-        T("物品更新间隔（帧）—— 静止物品多久更新一次", 0.04)
-
-        local isSlider, isLabel
-        local function IsText(v)
-            if v <= 1 then return "当前 0 帧  │  已关闭（每个物品每帧都更新）" end
-            return string.format(
-                "当前 %d 帧（省 %.0f%%）  │  范围 0~8  │  建议 0 或 2~4  │  装填 / 修复可能出现延迟",
-                v, (1 - 1 / v) * 100)
-        end
-        local function ApplyIs(v, fromSlider)
-            v = Clamp(math.floor((tonumber(v) or 0) + 0.5), 0, 8)
-            if v <= 1 then v = 0 end
-            cfg.itemSpread = v
-            -- 累积时间补偿固定跟随：
-            -- 开 = 跳过的帧把 deltaTime 攒着，下次一次补上（逻辑等价）
-            -- 关 = 物品状态真的慢 N 倍（修复/装填会明显变慢）
-            -- 这个选项不该让玩家碰，所以自动设置。
-            cfg.itemSpreadAccum = (v > 1) and 1 or 0
-            if not fromSlider and isSlider then isSlider.BarScrollValue = v end
-            if isLabel then pcall(function() isLabel.Text = IsText(v) end) end
-            SaveCfg()
-        end
-        isSlider = easySettings.Slider(content, 0, 8, function (v) ApplyIs(v, true) end, cfg.itemSpread or 0)
-        isLabel = T(IsText(cfg.itemSpread or 0), 0.03)
 
         -------------------------------------------------------------
         -- 光源渲染开关
@@ -773,12 +772,109 @@ local function BuildAdvancedPanel()
 
         T("      改了立刻生效（这两个值引擎每帧都读），不用重启", 0.03)
 
-        MiniTick("柔性降质 —— 卡了自动降低光照和粒子上限，流畅了自动升回", function (state)
-            cfg.adaptiveQuality = state and 1 or 0
-            SaveCfg()
-        end, (cfg.adaptiveQuality or 0) ~= 0)
+        -------------------------------------------------------------
+        -- 实验性功能（默认全部关闭）
+        -------------------------------------------------------------
+        T("实验性功能 —— 默认关闭，开启前请读完下面的说明", 0.04)
 
-        T("      卡顿没法完全消除，这个只是让它变成「远景变简单」而不是「画面卡住」", 0.03)
+        MiniTick("启用实验性功能（可能不稳定，详见下方逐项说明）", function (state)
+            cfg.experimental = state and 1 or 0
+            -- 关闭时立刻把实验性功能全部归零，不用等下次加载
+            if not state then
+                cfg.itemSpread = 0
+                cfg.itemSpreadAccum = 0
+                cfg.cacheItemComponent = 0
+                cfg.cacheActiveEffect = 0
+                cfg.cacheHulls = 0
+                cfg.adaptiveQuality = 0
+            end
+            SaveCfg()
+        end, (cfg.experimental or 0) ~= 0)
+
+        T("      ⚠ 关闭总开关会强制把下面所有项归零，配置里写了也没用", 0.03)
+
+        if (cfg.experimental or 0) ~= 0 then
+            -------------------------------------------------------------
+            -- 物品时间片（itemSpread）
+            -------------------------------------------------------------
+            -------------------------------------------------------------
+            -- 物品更新间隔（itemSpread）
+            -------------------------------------------------------------
+            -- 为什么放在「表现层节流」后面：它们同一类 ——
+            -- 都是「看不见的优化，调错了才感觉到副作用」。
+            -- 基础面板那几项（远场/间隔）调错立刻能看出来，不适合放这个。
+            T("物品更新间隔（帧）—— 静止物品多久更新一次", 0.04)
+
+            local isSlider, isLabel
+            local function IsText(v)
+                if v <= 1 then return "当前 0 帧  │  已关闭（每个物品每帧都更新）" end
+                return string.format(
+                    "当前 %d 帧（省 %.0f%%）  │  范围 0~8  │  建议 0 或 2~4  │  装填 / 修复可能出现延迟",
+                    v, (1 - 1 / v) * 100)
+            end
+            local function ApplyIs(v, fromSlider)
+                v = Clamp(math.floor((tonumber(v) or 0) + 0.5), 0, 8)
+                if v <= 1 then v = 0 end
+                cfg.itemSpread = v
+                -- 累积时间补偿固定跟随：
+                -- 开 = 跳过的帧把 deltaTime 攒着，下次一次补上（逻辑等价）
+                -- 关 = 物品状态真的慢 N 倍（修复/装填会明显变慢）
+                -- 这个选项不该让玩家碰，所以自动设置。
+                cfg.itemSpreadAccum = (v > 1) and 1 or 0
+                if not fromSlider and isSlider then isSlider.BarScrollValue = v end
+                if isLabel then pcall(function() isLabel.Text = IsText(v) end) end
+                SaveCfg()
+            end
+            isSlider = easySettings.Slider(content, 0, 8, function (v) ApplyIs(v, true) end, cfg.itemSpread or 0)
+            isLabel = T(IsText(cfg.itemSpread or 0), 0.03)
+
+            -- ===== 柔性降质 =====
+            MiniTick("柔性降质 —— 卡了自动降低光照和粒子上限，流畅了自动升回", function (state)
+                cfg.adaptiveQuality = state and 1 or 0
+                SaveCfg()
+            end, (cfg.adaptiveQuality or 0) ~= 0)
+
+            T("      可能的问题：", 0.025)
+            T("      · 画质会动态变化，远景明暗可能听到「呼吸感」", 0.025)
+            T("      · 卡顿频繁时会反复降档升档，画面亮度跳动", 0.025)
+            T("      · 光照上限被压低时，暗处的物体可能突然看不清", 0.025)
+            T("      · 不适合截图、录屏、直播 —— 每次画面都不一样", 0.025)
+
+            -- ===== 缓存组件查找 =====
+            MiniTick("缓存组件查找 —— 记住物品有哪些零件", function (state)
+                cfg.cacheItemComponent = state and 1 or 0
+                SaveCfg()
+            end, (cfg.cacheItemComponent or 0) ~= 0)
+
+            T("      可能的问题：", 0.025)
+            T("      · 模组运行时增删物品组件（改装、模块替换）时缓存不会自动失效", 0.025)
+            T("      · 装配台、编辑器可能显示旧的组件列表", 0.025)
+            T("      · 极少数情况下交互按钮会指向已经不存在的组件", 0.025)
+
+            -- ===== 缓存效果档位 =====
+            MiniTick("缓存效果档位 —— 记住 buff 当前在哪一档", function (state)
+                cfg.cacheActiveEffect = state and 1 or 0
+                SaveCfg()
+            end, (cfg.cacheActiveEffect or 0) ~= 0)
+
+            T("      可能的问题：", 0.025)
+            T("      · buff 强度剧变时（瞬间大量掉血、突然中毒）档位显示延迟 1~2 帧", 0.025)
+            T("      · 依赖实时档位判定的 mod 可能出现逻辑错乱", 0.025)
+            T("      · 界面上的 buff 图标可能短暂显示错误的强度", 0.025)
+
+            -- ===== 缓存船体列表 =====
+            MiniTick("缓存船体列表 —— 记住潜艇有哪些舱室", function (state)
+                cfg.cacheHulls = state and 1 or 0
+                SaveCfg()
+            end, (cfg.cacheHulls or 0) ~= 0)
+
+            T("      可能的问题：", 0.025)
+            T("      · 潜艇破损、修复、改造时舱室列表会变，缓存可能过期", 0.025)
+            T("      · 进水判定、压强调节、氧气分配可能短暂错误", 0.025)
+            T("      · 编辑器里改潜艇结构后必须重进关卡才恢复正常", 0.025)
+        else
+            T("      （总开关关闭中，下面所有实验性选项不可用）", 0.03)
+        end
 
         -------------------------------------------------------------
         -- 距离缓存
@@ -803,19 +899,6 @@ local function BuildAdvancedPanel()
         pdLabel = T(PdText(cfg.playerDistFrames or 8), 0.03)
 
         -------------------------------------------------------------
-        -- 实验性缓存（默认关）
-        -------------------------------------------------------------
-        MiniTick("缓存组件查找（实验）—— 记住物品有哪些零件", function (state)
-            cfg.cacheItemComponent = state and 1 or 0
-            SaveCfg()
-        end, (cfg.cacheItemComponent or 0) ~= 0)
-        T("      省查找时间；模组改动物品结构后可能短暂显示异常", 0.03)
-
-        MiniTick("缓存效果档位（实验）—— 记住 buff 当前在哪一档", function (state)
-            cfg.cacheActiveEffect = state and 1 or 0
-            SaveCfg()
-        end, (cfg.cacheActiveEffect or 0) ~= 0)
-        T("      省判断时间；buff 强度剧变时效果可能延迟一两帧", 0.03)
     end)
 end
 
