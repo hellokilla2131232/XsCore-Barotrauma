@@ -409,6 +409,9 @@ Server GC 可能反而更慢（堆会膨胀），可以在 `runtimeconfig.json` 
 `cachePlayerDist` | 1 | 距离缓存（开启，原版 O(n²) 遍历） |
 `diag` | 0 | 诊断全关 |
 
+> 升级提示：老版本的 `AILod.cfg` 里写死的旧值会保留（例如 2000 / 0.25 / safe / proj=2）。
+> 想用 1.5.0 的新默认值，在控制台执行 `cl_ailod reset`，或删掉 cfg 让游戏重新生成。
+
 ---
 ## 1.4.1
 

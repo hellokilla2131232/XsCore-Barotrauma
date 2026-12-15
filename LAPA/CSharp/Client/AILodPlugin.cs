@@ -91,8 +91,8 @@ namespace LAPA.AILod
             }
             catch { return "身份未知"; }
         }
-        private static float _farRadius = 2000f;
-        private static float _idleInterval = 0.25f;   // 闲置 AI 每 0.25 秒更新一次（4Hz）
+        private static float _farRadius = 1510f;
+        private static float _idleInterval = 0.35f;   // 闲置 AI 每 0.35 秒更新一次
         // ★ 原值 0.5f 太高：NPC 起步/慢走的 CurrentSpeed 往往只有 0.1~0.3，
         //   会被误判成「静止」而进入降频，表现就是「走向炮台途中一顿一顿地平移」。
         //   降到 0.05f：只要真的在动就不降频，只有几乎完全不动才算静止。
@@ -182,7 +182,7 @@ namespace LAPA.AILod
         // 20 个怪物 = 24000 次/帧 = 144 万次/秒，这是战斗时「一次性大量计算」的主因。
         // 每 _targetInterval 帧才算一次（N=3 省 66%）。
         private static int _targetPatched;
-        private static int _targetInterval = 3;
+        private static int _targetInterval = 5;
         private static readonly Dictionary<EnemyAIController, int> _targetFrames
             = new Dictionary<EnemyAIController, int>();
         private static long _targetSkipped;
@@ -264,6 +264,9 @@ namespace LAPA.AILod
         public void OnLoadCompleted()
         {
             EnsureDefaultConfig();
+            // 先读一遍配置，让 _diagLevel 成为文件里的真实值，
+            // 再决定要不要清日志/写启动横幅。
+            CheckConfigReload();
 
             // 只有开启了诊断才碰日志文件。
             // diag=0（默认）时这里什么都不做 —— 玩家目录里不会出现 AILod_diag.log。
@@ -358,46 +361,53 @@ namespace LAPA.AILod
                 // 会让 AI 几乎不降频（6000px 外才触发），等于这个功能形同虚设。
                 string content =
                     "# LAPA 配置文件\n" +
-                    "# 改完保存，游戏内 5 秒内自动重载，不用重启\n" +
+                    "# 改完保存自动重载，不用重启\n" +
                     "#\n" +
                     "# ===== AI 降频 =====\n" +
                     "# enabled      : 总开关\n" +
                     "# farRadius    : 远场半径（px），超出此距离的站桩 AI 才降频\n" +
-                    "#                范围 1000 ~ 12000，建议 1500 ~ 3000\n" +
                     "# idleInterval : 降频后的更新间隔（秒）\n" +
-                    "#                范围 0.10 ~ 2.00，建议 0.25 ~ 0.50\n" +
                     "# combatAuto   : 战斗时自动缩小远场半径\n" +
                     "# targetInterval: 敌人多久重新找一次目标（帧），1 = 每帧\n" +
                     "# itemsCacheTtl: AI 记忆「附近有什么」的有效期（秒）\n" +
                     "#\n" +
                     "# ===== 状态效果节流 =====\n" +
-                    "# statusMode   : safe = 只拦 Always（最兼容） / medium = 额外排除设备\n" +
+                    "# statusMode   : safe = 只拦 Always / medium = 额外排除设备\n" +
                     "# applyInterval: 角色身上的 buff 多久结算一次（帧），1 = 关闭\n" +
+                    "# seInterval   : StatusEffect.UpdateAll 多久跑一次（帧），1 = 关闭\n" +
                     "# behaviorExempt: 1 = 可手持/武器/引信的效果不节流\n" +
                     "# payloadExempt : 1 = 带伤害/爆炸的效果不节流\n" +
-                    "# itemSpread   : 物品时间片分散，0 = 关闭，可选 2/4/8/16\n" +
+                    "# itemSpread   : 物品时间片分散，0 = 关闭，可选 2/4/8/16（实验性）\n" +
                     "# itemSpreadAccum: 1 = 时间片累积 deltaTime\n" +
                     "#\n" +
                     "# ===== 表现层 =====\n" +
                     "# projInterval : 声音和界面多久刷新一次（帧），0 或 1 = 关闭\n" +
                     "#\n" +
-                    "# ===== 缓存 =====\n" +
-                    "# cachePlayerDist : 1 = 缓存「离最近玩家多远」（省得最多的一项）\n" +
-                    "# playerDistFrames: 距离缓存多少帧重算一次\n" +
-                    "# cacheItemComponent: 1 = 缓存 Item.GetComponent（实验）\n" +
-                    "# cacheActiveEffect : 1 = 缓存 Affliction.GetActiveEffect（实验）\n" +
-                    "# cacheHulls        : 1 = 缓存 Submarine.GetHulls（实验）\n" +
+                    "# ===== 渲染 =====\n" +
+                    "# lightShadowOff : 1 = 关闭光源阴影投射（默认开）\n" +
+                    "# lightBehindOff : 1 = 关闭潜艇背光渲染（默认开）\n" +
+                    "# visibleLightLimit: 0 = 不干预，16~512 = 光源上限\n" +
+                    "# particleLimit  : 0 = 不干预，16~5000 = 粒子上限\n" +
+                    "# adaptiveQuality: 1 = 柔性降质（默认开，实验性）\n" +
                     "#\n" +
-                    "# ===== 诊断 =====\n" +
+                    "# ===== 缓存 =====\n" +
+                    "# cachePlayerDist : 1 = 缓存「离最近玩家多远」\n" +
+                    "# playerDistFrames: 距离缓存多少帧重算一次\n" +
+                    "# cacheItemComponent: 1 = 缓存 Item.GetComponent（实验性）\n" +
+                    "# cacheActiveEffect : 1 = 缓存 Affliction.GetActiveEffect（实验性）\n" +
+                    "# cacheHulls        : 1 = 缓存 Submarine.GetHulls（实验性）\n" +
+                    "#\n" +
+                    "# ===== 诊断 / 实验性 =====\n" +
                     "# diag         : 0 = 不写日志（默认） 1 = 基础 2 = 全量\n" +
                     "# modAttrib    : 1 = 记录各模组耗时（排查用）\n" +
+                    "# experimental : 0 = 强制关闭实验性功能，1 = 允许（默认开）\n" +
                     "\n" +
-                    "farRadius=2000\n" +
-                    "idleInterval=0.25\n" +
+                    "farRadius=1510\n" +
+                    "idleInterval=0.35\n" +
                     "enabled=true\n" +
                     "combatAuto=true\n" +
-                    "statusMode=safe\n" +
-                    "targetInterval=3\n" +
+                    "statusMode=medium\n" +
+                    "targetInterval=5\n" +
                     "itemsCacheTtl=0.50\n" +
                     "behaviorExempt=1\n" +
                     "payloadExempt=1\n" +
@@ -406,13 +416,19 @@ namespace LAPA.AILod
                     "modAttrib=0\n" +
                     "diag=0\n" +
                     "applyInterval=3\n" +
-                    "projInterval=2\n" +
+                    "seInterval=3\n" +
+                    "lightShadowOff=1\n" +
+                    "lightBehindOff=1\n" +
+                    "visibleLightLimit=0\n" +
+                    "particleLimit=0\n" +
+                    "adaptiveQuality=1\n" +
+                    "experimental=1\n" +
+                    "projInterval=3\n" +
                     "cacheItemComponent=0\n" +
                     "cacheActiveEffect=0\n" +
                     "cacheHulls=0\n" +
                     "cachePlayerDist=1\n" +
                     "playerDistFrames=8\n";
-
                 File.WriteAllText(path, content, new UTF8Encoding(false));
                 _lastConfigWrite = File.GetLastWriteTimeUtc(path);
 

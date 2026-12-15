@@ -53,12 +53,12 @@ namespace LAPA.StatusThrottle
         private static float _minRespect = 0.5f;
 
         // 节流强度档位
-        //   0 = 安全（默认）：只拦 type 含 Always 的效果，兼容所有 mod
-        //   1 = 中等：Always + OnActive/OnWearing/OnInserted/OnContained，
+        //   0 = 安全：只拦 type 含 Always 的效果，兼容所有 mod
+        //   1 = 中等（默认）：Always + OnActive/OnWearing/OnInserted/OnContained，
         //             但排除设备黑名单（反应堆/泵/照明/门）——实测这些被拦就废
         //   2 = 强力：除一次性事件外全拦。实测能让 AA CQB 从 15 帧到 60 帧，
         //             但反应堆裂变速率归零、泵停转、手电不亮
-        private static int _mode = 0;
+        private static int _mode = 1;
 
         // 设备黑名单：这些 owner 的效果永远不节流（在 mode>=1 时生效）
         private static readonly string[] _neverThrottleOwners = new[]
@@ -559,7 +559,7 @@ namespace LAPA.StatusThrottle
         //       轮到时一次性补上，逻辑时间连续、行为等价。
         // 代价：单个物品最大延迟 = N 帧（4 桶 ≈ 66ms，低于人类 100ms 感知阈值）。
         private static int _itemSpread = 0;   // 0=关闭；2/4/8/16 = 分几桶（必须是 2 的幂）
-        private static int _itemSpreadAccum = 1; // 1=跳过时累积 deltaTime（逻辑连续）；0=不累积（工作量真降）
+        private static int _itemSpreadAccum = 0; // 1=跳过时累积 deltaTime（逻辑连续）；0=不累积（工作量真降）
 
         // 时间片分散的额外白名单：这些物品的 Update 里有「按帧计时」的逻辑，
         // 一旦降频就会出问题（枪械射速变慢、手持物位置抽搐）。
@@ -887,7 +887,25 @@ namespace LAPA.StatusThrottle
         /// </summary>
         private static void SweepLights()
         {
+            // 数组是按需分配的：默认 itemSpread=0 且 diag=0 时
+            // ItemUpdatePrefix 会提前 return，EnsureItemArrays 永远调不到，
+            // 光源优化就永远不执行。这里补一次初始化。
+            if (!_itemArraysReady) EnsureItemArrays();
             if (!_itemArraysReady || _lightDoneById == null) return;
+
+            // 单项开关被关掉时，只还原对应的那一项。
+            // 之前只有两项都关（wantOff=false）才会走 RevertAllLights，
+            // 用户只关「阴影」时 CastShadows 会一直保持 false。
+            if (_lightRevertShadowPending != 0)
+            {
+                _lightRevertShadowPending = 0;
+                RevertAllLights(true, false);
+            }
+            if (_lightRevertBehindPending != 0)
+            {
+                _lightRevertBehindPending = 0;
+                RevertAllLights(false, true);
+            }
 
             bool wantOff = (_lightShadowOff != 0 || _lightBehindOff != 0);
 
@@ -901,7 +919,7 @@ namespace LAPA.StatusThrottle
             {
                 if (_lightRevertPending == 0) return;
                 _lightRevertPending = 0;
-                RevertAllLights();
+                RevertAllLights(true, true);
 
                 // 还原完也要清标记 —— 下次重新勾选时才能重新处理一遍。
                 try
@@ -931,6 +949,7 @@ namespace LAPA.StatusThrottle
                 _lightSweepForce = 0;
                 _lightSweepTick = 0;
                 _lightScanStart = 0;
+                _lightSweepBurst = 1;
 
                 // 必须清空「已处理」标记，否则重新勾选开关时所有灯都被跳过。
                 // 场景：勾选 → 扫一遍 → 取消勾选（还原）→ 再次勾选，
@@ -942,12 +961,17 @@ namespace LAPA.StatusThrottle
                 }
                 catch { }
             }
+            else if (_lightSweepBurst != 0)
+            {
+                // 首批扫描还没走完：不等 1800 tick，下一次 Maintain 直接继续下一批。
+            }
             else
             {
                 _lightSweepTick++;
                 if (_lightSweepTick < 1800) return;
                 _lightSweepTick = 0;
-                _lightScanStart = 0;
+                // 不重置 _lightScanStart：上一版每次兜底都从 0 开始扫，
+                // 900 个以后的新物品永远轮不到。扫描完成后循环自己会归零。
             }
 
             try
@@ -1002,6 +1026,7 @@ namespace LAPA.StatusThrottle
                 }
 
                 _lightScanStart = (end >= list.Count) ? 0 : end;
+                if (end >= list.Count) _lightSweepBurst = 0;
 
                 if (changed > 0)
                 {
@@ -1017,7 +1042,7 @@ namespace LAPA.StatusThrottle
         /// 把所有被我们改过的 LightComponent 还原成原始值。
         /// 只还原 _lightOrigShadowById / _lightOrigBehindById 标记为 1 的那些。
         /// </summary>
-        private static void RevertAllLights()
+        private static void RevertAllLights(bool shadow, bool behind)
         {
             try
             {
@@ -1033,8 +1058,8 @@ namespace LAPA.StatusThrottle
                     int iid = it.ID;
                     if (iid < 0 || iid >= ItemIdSlots) continue;
 
-                    bool needShadow = _lightOrigShadowById[iid] == 1;
-                    bool needBehind = _lightOrigBehindById[iid] == 1;
+                    bool needShadow = shadow && _lightOrigShadowById[iid] == 1;
+                    bool needBehind = behind && _lightOrigBehindById[iid] == 1;
                     if (!needShadow && !needBehind) continue;
 
                     try
@@ -1351,6 +1376,14 @@ namespace LAPA.StatusThrottle
         {
             if (__instance == null) return true;
 
+            // 临时碰撞体：直接跳过 Update。
+            // 它们 0.02 秒后就被 OnSpawn 的 Remove 干掉了，Update 纯属浪费。
+            // 而且这类物品会被大量生成（实测 213 个/秒），跳过收益很大。
+            //
+            // 【必须在下面的早退之前】默认配置是 itemSpread=0 + diag=0，
+            // 早退会把所有物品直接放行，这段判断就永远轮不到。
+            if (IsEphemeralCollider(__instance)) return false;
+
             // 既不开 itemSpread 也不开 diag → 什么都不用做，直接放行。
             // 没有这条时，每个物品每帧都要过 EnsureItemArrays + 数组索引。
             if (_itemSpread <= 1 && _diagLevel < 1) return true;
@@ -1405,11 +1438,6 @@ namespace LAPA.StatusThrottle
                 }
             }
 
-
-            // 临时碰撞体：直接跳过 Update。
-            // 它们 0.02 秒后就被 OnSpawn 的 Remove 干掉了，Update 纯属浪费。
-            // 而且这类物品会被大量生成（实测 213 个/秒），跳过收益很大。
-            if (IsEphemeralCollider(__instance)) return false;
 
             if (_itemSpread <= 1) return true;          // 未启用
 
@@ -1515,7 +1543,7 @@ namespace LAPA.StatusThrottle
         // 所以帧节流在这里能真正省下时间（Item 那边省不了是这个原因）。
         //
         // 用累积模式保证逻辑等价：跳过时把 deltaTime 攒着，轮到时一次性补上。
-        private static int _seInterval = 0;             // 0/1 = 关闭；N = 每 N 帧一次
+        private static int _seInterval = 3;             // 0/1 = 关闭；N = 每 N 帧一次（默认 3）
 
         // ---------- 光源渲染优化 ----------
         //
@@ -1532,16 +1560,19 @@ namespace LAPA.StatusThrottle
         //
         // 注意：这两个只影响渲染层（阴影贴图、从外围看内部灯光），
         // 不改变 LightComponent.Flicker，所以 SAFS 夜视下的灯光闪烁行为不受影响。
-        private static int _lightShadowOff = 0;   // 1 = 关闭阴影投射
-        private static int _lightBehindOff = 0;   // 1 = 关闭潜艇背光
+        private static int _lightShadowOff = 1;   // 1 = 关闭阴影投射（默认开）
+        private static int _lightBehindOff = 1;   // 1 = 关闭潜艇背光（默认开）
         private static bool[] _lightDoneById;     // 已处理标记，避免重复扫
         // 记录每个灯被我们改之前的原始值，关掉开关时要还原回去。
         // 0=没动过 / 1=原本是 true（需要还原为 true）
         private static byte[] _lightOrigShadowById;
         private static byte[] _lightOrigBehindById;
         private static int _lightRevertPending;    // >0 表示需要执行一次全量还原
+        private static int _lightRevertShadowPending;   // 只还原 CastShadows
+        private static int _lightRevertBehindPending;   // 只还原 DrawBehindSubs
         private static int _lightSweepTick;       // 扫描节流计数（不要每帧全遍历）
-        private static int _lightSweepForce;      // 1 = 开关刚变化，立刻扫一次
+        private static int _lightSweepForce = 1;  // 1 = 立刻扫一次（默认开灯优化，首次也要扫）
+        private static int _lightSweepBurst;      // 1 = 首批扫描连续走完所有批次，不等 1800 tick
         private static int _lightScanStart;       // 分批扫描的游标
 
         // ---------- 图形设置运行时调整 ----------
@@ -1573,8 +1604,8 @@ namespace LAPA.StatusThrottle
         // 调的是 VisibleLightLimit / ParticleLimit 这两个每帧被引擎读取的值，
         // 所以不需要重建任何 RenderTarget，改完当帧就生效。
         //
-        // 0 = 关；1 = 开（默认关，让用户自己选）
-        private static int _adaptiveQuality = 0;
+        // 0 = 关；1 = 开（默认开，见面板说明）
+        private static int _adaptiveQuality = 1;
         private static float[] _aqFrameMs;        // 环形缓冲，记录最近帧时间
         private static int _aqIdx;
         private static int _aqCount;
@@ -1634,7 +1665,7 @@ namespace LAPA.StatusThrottle
         // 注意：这里不做 deltaTime 累积。表现层不需要精确 dt，跳过就是单纯省掉。
         // （之前有一版结论说「跳过帧后 dt 翻倍导致单次变贵」是错的 —— 那是双份 patch
         //  下两个实例的 _gameFrame 不同步造成的统计混乱。）
-        private static int _projThrottle = 2;
+        private static int _projThrottle = 3;
         private static long _gameFrame;                 // 全局帧计数（GameMain.Update 递增）
         private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Character, ApplyThrottleState>
             _applyState = new System.Runtime.CompilerServices.ConditionalWeakTable<Character, ApplyThrottleState>();
@@ -3675,6 +3706,7 @@ namespace LAPA.StatusThrottle
                                 _lightShadowOff = nv;
                                 _lightSweepForce = 1;   // 立刻扫一次，别等 30 秒
                                 _lightSweepTick = 0;
+                                if (nv == 0) _lightRevertShadowPending = 1;
                             }
                         }
                     }
@@ -3689,6 +3721,7 @@ namespace LAPA.StatusThrottle
                                 _lightBehindOff = nv;
                                 _lightSweepForce = 1;
                                 _lightSweepTick = 0;
+                                if (nv == 0) _lightRevertBehindPending = 1;
                             }
                         }
                     }

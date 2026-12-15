@@ -332,13 +332,23 @@ local EXPERIMENTAL_KEYS = {
 }
 
 local function EnforceExperimentalGuard()
-    if (cfg.experimental or 0) ~= 0 then return end
+    if (cfg.experimental or 0) ~= 0 then return false end
+    local changed = false
     for _, k in ipairs(EXPERIMENTAL_KEYS) do
-        cfg[k] = 0
+        if (cfg[k] or 0) ~= 0 then
+            cfg[k] = 0
+            changed = true
+        end
     end
+    return changed
 end
 
-EnforceExperimentalGuard()
+-- 护栏改了值就立刻落盘：C# 侧读的是文件，不是 Lua 内存里的 cfg。
+-- 不保存的话，手工写 experimental=0 + itemSpread=4 依然会被 C# 执行。
+-- 只在确实有改动时保存，避免启动时每次重写触发热重载循环。
+if EnforceExperimentalGuard() then
+    SaveCfg()
+end
 
 ---------------------------------------------------------------------
 -- GUI 面板
@@ -962,6 +972,7 @@ Game.AddCommand("cl_ailod", "查看/设置 AILod 参数", function (args)
 
     if a == "reload" then
         LoadCfg()
+        if EnforceExperimentalGuard() then SaveCfg() end
         print("[AILod] 已重读 " .. CFG_FILE)
         ShowStatus()
         return
