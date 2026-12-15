@@ -76,6 +76,11 @@ local HIGH_PRIORITY_ITEMS = {
 local HIGH_PRIORITY_COMPONENTS = {
     "Engine", "Pump", "Sonar", "Fabricator", "Deconstructor",
     "Reactor", "Turret", "Controller", "Steering", "Reactor",
+    -- 穿戴类必须每帧更新：Wearable.Update 每帧重新施加 OnWearing 状态效果
+    -- （SAFS 的 nightvision 靠它维持；被 mapEntityUpdateInterval 降频到 1/4
+    --  后，状态强度掉到 0 再补回来，夜视开关/覆盖层就会闪）。
+    -- 按组件判而不是按 SAFS 名字硬编码，其它 mod 的护甲/外骨骼/衣服也一起覆盖。
+    "Wearable", "StatusHUD",
 }
 
 local function IsPriorityItem(item)
