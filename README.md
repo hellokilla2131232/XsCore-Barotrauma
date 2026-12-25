@@ -1,12 +1,12 @@
 # LAPA 性能优化 for Barotrauma
 
 [![下载最新版](https://img.shields.io/badge/%E4%B8%8B%E8%BD%BD-%E6%9C%80%E6%96%B0%E7%89%88-brightgreen?style=for-the-badge)](https://github.com/hellokilla2131232/LAPA-Barotrauma/releases/latest)
-[![Barotrauma](https://img.shields.io/badge/Barotrauma-1.15.33.2-blue)](https://github.com/hellokilla2131232/LAPA-Barotrauma)
+[![Barotrauma](https://img.shields.io/badge/Barotrauma-1.15.41.0-blue)](https://github.com/hellokilla2131232/LAPA-Barotrauma)
 [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 [![Release](https://img.shields.io/github/v/release/hellokilla2131232/LAPA-Barotrauma)](https://github.com/hellokilla2131232/LAPA-Barotrauma/releases)
 
 > 面向《潜渊症》的纯优化模组，专门解决「AI 交战时卡顿」。
-> 模组版本：**1.3.0** ｜ 适配游戏：**1.15.33.2**
+> 模组版本：**1.5.1** ｜ 适配游戏：**1.15.41.0**
 > 唯一前提：**LuaCs 的 C# 脚本开关必须打开**
 
 **下载地址**：<https://github.com/hellokilla2131232/LAPA-Barotrauma/releases/latest>
@@ -36,7 +36,7 @@ English guide: see [README.en.md](README.en.md)
 从 [Releases](https://github.com/hellokilla2131232/LAPA-Barotrauma/releases/latest) 下载 **`LAPA-v*.zip`**，解压到游戏根目录，得到：
 
 ```
-Barotrauma/LocalMods/LAPA/          三个 C# 插件 + 五个 Lua
+Barotrauma/LocalMods/LAPA 性能优化/   CSharp/Client 下 4 个 .cs + Lua/Autorun 下 5 个 .lua
 ```
 
 **Release 页面里该下哪个**：

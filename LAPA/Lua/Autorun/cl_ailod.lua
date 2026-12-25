@@ -51,7 +51,7 @@ local CFG_PATH = GetCfgPath()
 local CFG_FILE = CFG_PATH
 
 -- 模组版本（发版时由 .github/scripts/bump-version.ps1 自动同步，别手改）
-local MOD_VERSION = "1.5.0"
+local MOD_VERSION = "1.5.1"
 
 local defaults = {
     farRadius      = 1510,
@@ -63,12 +63,12 @@ local defaults = {
     itemsCacheTtl  = 0.50,    -- 物品表缓存 TTL（秒）
     behaviorExempt = 1,       -- 1=可手持/武器/引信 的效果不节流
     payloadExempt  = 1,       -- 1=带伤害/爆炸的效果不节流
-    itemSpread     = 0,       -- 物品时间片分散：0=关 2/4/8/16
+    itemSpread     = 4,       -- 物品时间片分散：0=关 2/4/8/16（Controller 已豁免，椅子/炮塔不受影响）
     itemSpreadAccum = 0,      -- 1=累积 deltaTime 0=不累积
     modAttrib      = 0,       -- 1=启用模组级耗时归因（排查用）
     diag           = 0,       -- 诊断等级 0=关(默认，不写任何日志文件) 1=基础 2=全量
     applyInterval  = 3,       -- Character.ApplyStatusEffects 帧节流：0/1=关 N=每N帧一次
-    seInterval     = 3,       -- StatusEffect.UpdateAll 帧节流：0/1=关 N=每N帧一次
+    seInterval     = 1,       -- StatusEffect.UpdateAll 帧节流：0/1=关 N=每N帧一次（默认每帧，避免炮塔瞄准/朝向表现打架）
     lightShadowOff = 1,       -- 1=关闭光源的阴影投射（只影响渲染，不影响灯光闪烁）
     lightBehindOff = 1,       -- 1=关闭潜艇背光渲染（只影响外围视角）
     visibleLightLimit = 0,    -- 0=不干预 16~512=参与光照贴图的光源上限

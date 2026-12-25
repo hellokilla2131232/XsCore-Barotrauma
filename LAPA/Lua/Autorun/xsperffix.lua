@@ -19,10 +19,10 @@ local CFG = {
 
     -- 独立模式下才生效（兼容模式下自动忽略）
     ManageIntervals    = true,   -- 是否自己设全局更新间隔
-    FarCharacterInterval = 3,
+    FarCharacterInterval = 1,    -- 角色保持每帧（3 帧全局降频会让朝向/动画不同步）
     -- PF 卸载后由我们自己管。4 是 PF 原来的值，比 3 保守一档 ——
     -- 3 意味着每 3 帧更新一次地图实体，物品多的时候一帧的工作量会明显更重。
-    MapEntityInterval    = 4,
+    MapEntityInterval    = 2,    -- 先只对物品降到 2 帧，避开 4 帧与角色朝向的节拍冲突
     PoweredInterval      = 2,
     AccumulatorMaxMs     = 80,
 
@@ -230,6 +230,14 @@ local function Rescan()
                 if r ~= nil then pcall(function() Game.AddPriorityItem(r) end) end
                 if l ~= nil then pcall(function() Game.AddPriorityItem(l) end) end
             end
+
+            -- 正在操作/瞄准的物品（潜望镜控制器、炮塔）必须每帧更新，
+            -- 否则 Controller.Update 隔帧才修正站位/朝向，操炮时会左右翻面
+            local sel = nil
+            pcall(function() sel = c.SelectedItem end)
+            if sel ~= nil and not sel.Removed then
+                pcall(function() Game.AddPriorityItem(sel) end)
+            end
         end
     end
 
@@ -245,11 +253,23 @@ local function Rescan()
             p0ItemScanTick = 0
             local added = 0
             pcall(function()
+                -- 第一遍：带 Controller / Turret 的物品不设上限，不能被 600 挤掉
                 for item in Item.ItemList do
+                    if item ~= nil and not item.Removed then
+                        local isCtl = false
+                        pcall(function()
+                            isCtl = item.GetComponentString("Controller") ~= nil
+                                 or item.GetComponentString("Turret") ~= nil
+                        end)
+                        if isCtl then Game.AddPriorityItem(item) end
+                    end
+                end
+                -- 第二遍：其余关键物品，保留上限保护
+                for item in Item.ItemList do
+                    if added >= 600 then break end
                     if item ~= nil and not item.Removed and IsPriorityItem(item) then
                         Game.AddPriorityItem(item)
                         added = added + 1
-                        if added >= 600 then break end   -- 上限保护，避免优先级表爆炸
                     end
                 end
             end)
@@ -327,8 +347,26 @@ Hook.Add("roundStart", "LAPAPerf.round", function()
     Timer.Wait(function() Rescan() end, CompatMode and 1600 or 800)
 end)
 
+local lastSelectedItem = nil
+
 Hook.Add("think", "LAPAPerf.scheduler", function()
     TrackFrame()
+
+    -- 玩家选中新物品（椅子/床/潜望镜…）时立刻提权，不等 3 秒一轮的 Rescan
+    if CFG.Enabled and not CompatMode then
+        local sel = nil
+        pcall(function()
+            local c = Character.Controlled
+            if c ~= nil then sel = c.SelectedItem end
+        end)
+        if sel ~= lastSelectedItem then
+            if sel ~= nil and not sel.Removed then
+                pcall(function() Game.AddPriorityItem(sel) end)
+            end
+            lastSelectedItem = sel
+        end
+    end
+
     if Timer.GetTime() - lastScan >= (CFG.RescanIntervalMs / 1000) then
         Rescan()
     end

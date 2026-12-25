@@ -411,12 +411,12 @@ namespace LAPA.AILod
                     "itemsCacheTtl=0.50\n" +
                     "behaviorExempt=1\n" +
                     "payloadExempt=1\n" +
-                    "itemSpread=0\n" +
+                    "itemSpread=4\n" +
                     "itemSpreadAccum=0\n" +
                     "modAttrib=0\n" +
                     "diag=0\n" +
                     "applyInterval=3\n" +
-                    "seInterval=3\n" +
+                    "seInterval=1\n" +
                     "lightShadowOff=1\n" +
                     "lightBehindOff=1\n" +
                     "visibleLightLimit=0\n" +

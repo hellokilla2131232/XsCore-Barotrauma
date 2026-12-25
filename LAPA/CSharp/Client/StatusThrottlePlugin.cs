@@ -558,7 +558,7 @@ namespace LAPA.StatusThrottle
         // 做法：按 ID 哈希分成 N 桶，每帧只跑其中一桶；跳过时累积 deltaTime，
         //       轮到时一次性补上，逻辑时间连续、行为等价。
         // 代价：单个物品最大延迟 = N 帧（4 桶 ≈ 66ms，低于人类 100ms 感知阈值）。
-        private static int _itemSpread = 0;   // 0=关闭；2/4/8/16 = 分几桶（必须是 2 的幂）
+        private static int _itemSpread = 4;   // 0=关闭；2/4/8/16 = 分几桶（必须是 2 的幂）
         private static int _itemSpreadAccum = 0; // 1=跳过时累积 deltaTime（逻辑连续）；0=不累积（工作量真降）
 
         // 时间片分散的额外白名单：这些物品的 Update 里有「按帧计时」的逻辑，
@@ -1325,9 +1325,12 @@ namespace LAPA.StatusThrottle
                         //
                         // 容器本身不需要每帧更新，SendSignal 延迟 3 帧（50ms）
                         // 对信号逻辑基本无感。所以放它进来接受分桶节流。
+                        // Controller：椅子/床/潜望镜。坐下、起床、操作都由 Controller.Update 驱动，
+                        // 被 itemSpread 分桶会延迟生效，且座位的 TargetDir 修正隔帧执行会让人物抽搐。
                         if (cn == "Turret" || cn == "Engine"
                             || cn == "Pump" || cn == "MotionSensor" || cn == "Sonar"
-                            || cn == "Reactor" || cn == "Steering") return true;
+                            || cn == "Reactor" || cn == "Steering"
+                            || cn == "Controller") return true;
 
                         // 切割器 / 焊枪：喷火粒子挂在 RepairTool 里
                         //     <RepairTool>
@@ -1543,7 +1546,7 @@ namespace LAPA.StatusThrottle
         // 所以帧节流在这里能真正省下时间（Item 那边省不了是这个原因）。
         //
         // 用累积模式保证逻辑等价：跳过时把 deltaTime 攒着，轮到时一次性补上。
-        private static int _seInterval = 3;             // 0/1 = 关闭；N = 每 N 帧一次（默认 3）
+        private static int _seInterval = 1;             // 0/1 = 关闭；N = 每 N 帧一次（默认 1 = 每帧）
 
         // ---------- 光源渲染优化 ----------
         //

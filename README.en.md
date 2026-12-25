@@ -1,12 +1,12 @@
 # LAPA Performance Optimizer for Barotrauma
 
 [![Download latest](https://img.shields.io/badge/Download-Latest-brightgreen?style=for-the-badge)](https://github.com/hellokilla2131232/LAPA-Barotrauma/releases/latest)
-[![Barotrauma](https://img.shields.io/badge/Barotrauma-1.15.33.2-blue)](https://github.com/hellokilla2131232/LAPA-Barotrauma)
+[![Barotrauma](https://img.shields.io/badge/Barotrauma-1.15.41.0-blue)](https://github.com/hellokilla2131232/LAPA-Barotrauma)
 [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 [![Release](https://img.shields.io/github/v/release/hellokilla2131232/LAPA-Barotrauma)](https://github.com/hellokilla2131232/LAPA-Barotrauma/releases)
 
 > A pure optimization mod for *Barotrauma*, built around one specific problem: **stutter during AI combat**.
-> Mod version: **1.1.1** ｜ Target game: **1.15.33.2**
+> Mod version: **1.5.1** ｜ Target game: **1.15.41.0**
 > Only requirement: **C# scripting must be enabled in LuaCs**
 
 **Download**: <https://github.com/hellokilla2131232/LAPA-Barotrauma/releases/latest>

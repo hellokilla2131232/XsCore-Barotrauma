@@ -1,5 +1,27 @@
 # LAPA 更新日志
 
+## 1.5.1
+
+修复 1.5.0 的「全局更新间隔 / 物品分桶」改动引起的角色抽搐，并补回物品节流。
+
+### 修复
+
+- **角色抽搐（`xsperffix.lua`）**：`FarCharacterInterval` 3 → 1、`MapEntityInterval` 4 → 2。
+  3 帧角色间隔与 4 帧物品间隔互质（错开周期 12 帧），与每帧运行的动画/布娃娃物理不同步，
+  表现为 AI 头部持续点头、身体左右抽搐、操炮时人物朝向左右翻转。
+- **椅子 / 床 / 潜望镜延迟生效与抽搐（`StatusThrottlePlugin.cs`）**：`Controller` 组件加入关键设备名单，
+  不再被 `itemSpread` 分桶。之前点击坐下/躺下要等若干帧才生效，坐下后 IK 目标隔帧修正导致人物抽搐。
+- **正在操作的物品优先更新（`xsperffix.lua`）**：
+  - `Character.Controlled.SelectedItem` 在选中那一刻立即 `AddPriorityItem`，不再等 3 秒一轮 Rescan；
+  - `Rescan` 中同样把各角色的 `SelectedItem` 加入优先表；
+  - 带 `Controller` / `Turret` 的物品先行加入，不受 600 上限限制，避免被 Wearable 等物品挤掉。
+
+### 默认值
+
+- `itemSpread` 默认 0 → 4（`Controller` 已豁免，椅子/炮塔不受影响）
+- `seInterval` 默认 3 → 1（StatusEffect.UpdateAll 每帧执行，实测只多 0.03–0.11ms/帧）
+- 声明游戏版本 1.15.38.1 → 1.15.41.0
+
 ## 1.5.0
 
 这一版是性能重构。
