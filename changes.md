@@ -1,5 +1,19 @@
 # LAPA 更新日志
 
+## 1.6.0
+
+界面双语支持：中文 / English。
+
+- 新增 `00_i18n.lua`：语言自动判定——优先读游戏设置的语言（游戏根目录 `config_player.xml`），读不到再跟 Windows 系统语言；`AILod.cfg` 里写 `language=zh` / `en` 可手动覆盖，`auto` = 自动。
+- ESC 菜单 → `LAPA · AI LOD` 面板新增 **English UI** 开关（取消勾选 = 跟随游戏语言），切换后重开面板生效。
+- 设置面板（`LAPA · AI LOD` / `LAPA · 高级`）、`cl_ailod` / `cl_status` / `cl_report` / `cl_fps` 的命令输出、`LAPAPerf` 控制台输出全部接入 `L(中文, English)`。
+- C# 插件写进控制台的诊断日志仍为中文（这些是排查信息，不影响界面）。
+- **修复语言残留**：安全 / 中等两个选项的标签改为打开面板时按当前语言现取，切换 English UI 后重开面板即可同步（之前是脚本加载时就定死的旧语言）。
+- **默认配置对齐实测值**（新用户首次启动生成的 `AILod.cfg`）：`statusMode=safe`、`lightShadowOff=0`、`lightBehindOff=0`（默认不关阴影/背光，保留原版画面），其余保持 `farRadius=1510`、`idleInterval=0.35`、`itemSpread=4`、`seInterval=1`、`applyInterval=3`、`projInterval=3`、`adaptiveQuality=1`、`experimental=1`、`diag=0`、`language=auto`。
+- **默认值三处同步**：`cl_ailod.lua` 默认表、`AILodPlugin` 生成默认配置文件、`StatusThrottlePlugin` 字段初值。
+- 没有任何游戏逻辑 / 数值 / 配置 key 变化；旧 `AILod.cfg` 可直接沿用，`language` 不写按 `auto` 处理。
+- README 中的仓库链接修正为实际仓库 `XsCore-Barotrauma`，配置项默认值表同步为当前实际值（1510 / 0.35 / itemSpread 4 / seInterval 1 等）。
+
 ## 1.5.2
 
 修复 1.5.1 引入的周期性卡顿（约每 12 秒一次，主菜单与局内都可能出现）。

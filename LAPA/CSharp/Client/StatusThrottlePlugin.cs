@@ -54,11 +54,11 @@ namespace LAPA.StatusThrottle
 
         // 节流强度档位
         //   0 = 安全：只拦 type 含 Always 的效果，兼容所有 mod
-        //   1 = 中等（默认）：Always + OnActive/OnWearing/OnInserted/OnContained，
+        //   1 = 中等：Always + OnActive/OnWearing/OnInserted/OnContained，
         //             但排除设备黑名单（反应堆/泵/照明/门）——实测这些被拦就废
         //   2 = 强力：除一次性事件外全拦。实测能让 AA CQB 从 15 帧到 60 帧，
         //             但反应堆裂变速率归零、泵停转、手电不亮
-        private static int _mode = 1;
+        private static int _mode = 0;
 
         // 设备黑名单：这些 owner 的效果永远不节流（在 mode>=1 时生效）
         private static readonly string[] _neverThrottleOwners = new[]
@@ -416,7 +416,7 @@ namespace LAPA.StatusThrottle
         }
 
         // ---------- 诊断等级 ----------
-        // 0 = 关闭（只写启动行）
+        // 0 = 关闭（不写任何日志文件，默认；普通玩家不需要本地日志）
         // 1 = 基础（卡顿帧 + 归因 + 事件 + 30 秒摘要）—— 二测默认，测试者报问题时有用
         // 2 = 全量（含所有调查探针：帧分解/类型TOP/EventMgr/Lua/Light/物品清册…）
         // 用 2 会明显增加日志量与磁盘 IO，只在排查时开。
@@ -1563,8 +1563,8 @@ namespace LAPA.StatusThrottle
         //
         // 注意：这两个只影响渲染层（阴影贴图、从外围看内部灯光），
         // 不改变 LightComponent.Flicker，所以 SAFS 夜视下的灯光闪烁行为不受影响。
-        private static int _lightShadowOff = 1;   // 1 = 关闭阴影投射（默认开）
-        private static int _lightBehindOff = 1;   // 1 = 关闭潜艇背光（默认开）
+        private static int _lightShadowOff = 0;   // 1 = 关闭阴影投射（默认关）
+        private static int _lightBehindOff = 0;   // 1 = 关闭潜艇背光（默认关）
         private static bool[] _lightDoneById;     // 已处理标记，避免重复扫
         // 记录每个灯被我们改之前的原始值，关掉开关时要还原回去。
         // 0=没动过 / 1=原本是 true（需要还原为 true）
@@ -3784,7 +3784,7 @@ namespace LAPA.StatusThrottle
                     }
                     else if (key.Equals("diag", StringComparison.OrdinalIgnoreCase))
                     {
-                        // 0=关 1=基础(默认) 2=全量。2 会明显增加日志量与磁盘 IO
+                        // 0=关(默认) 1=基础 2=全量。2 会明显增加日志量与磁盘 IO
                         int dg;
                         if (int.TryParse(val, out dg)) _diagLevel = Math.Max(0, Math.Min(2, dg));
                     }

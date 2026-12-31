@@ -5,6 +5,8 @@
 
 local MOD_PATH = select(1, ...)
 
+local L = _G.LAPA_L or function(zh, en) return zh end
+
 local function ok(b) return b and "[OK]" or "[--]" end
 
 local function TryRead(fn)
@@ -13,35 +15,35 @@ local function TryRead(fn)
     return nil
 end
 
-Game.AddCommand("cl_status", "检查所有优化模组的加载状态", function()
+Game.AddCommand("cl_status", L("检查所有优化模组的加载状态", "Check the load status of the optimization mods"), function()
     print("")
     print("========================================")
-    print("   优化模组状态体检")
+    print(L("   优化模组状态体检", "   Optimization mod status check"))
     print("========================================")
 
     ---------------------------------------------------------------
     -- 一、Lua 层
     ---------------------------------------------------------------
     print("")
-    print("[Lua 层]")
+    print(L("[Lua 层]", "[Lua layer]"))
 
     -- Performance Fix
     local pf = TryRead(function() return PerformanceFix ~= nil and PerformanceFix.Config ~= nil end)
-    print(string.format("  %s Performance Fix%s", ok(pf), pf and "" or "（未加载或未启用）"))
+    print(string.format("  %s Performance Fix%s", ok(pf), pf and "" or L("（未加载或未启用）", " (not loaded or disabled)")))
 
     -- LAPAPerf
     local xp = TryRead(function() return LAPAPerf ~= nil end)
-    print(string.format("  %s LAPAPerf（战斗状态感知）", ok(xp)))
+    print(string.format(L("  %s LAPAPerf（战斗状态感知）", "  %s LAPAPerf (combat awareness)"), ok(xp)))
 
     -- LAPALight
     local xl = TryRead(function() return LAPALight ~= nil end)
-    print(string.format("  %s LAPALight（光照感知）", ok(xl)))
+    print(string.format(L("  %s LAPALight（光照感知）", "  %s LAPALight (light awareness)"), ok(xl)))
 
     -- 光照参数抽查
     if xl then
         local minf = TryRead(function() return LAPALight.CFG and LAPALight.CFG.MinFactor end)
         if minf then
-            print(string.format("        全黑感知系数 = %.2f", minf))
+            print(string.format(L("        全黑感知系数 = %.2f", "        dark factor = %.2f"), minf))
         end
     end
 
@@ -78,8 +80,8 @@ Game.AddCommand("cl_status", "检查所有优化模组的加载状态", function
         end
 
         if exists and content and content ~= "" then
-            print("  [OK] AILod.cfg 已存在")
-            print("       路径: " .. tostring(cfgPath))
+            print(L("  [OK] AILod.cfg 已存在", "  [OK] AILod.cfg found"))
+            print(L("       路径: ", "       path: ") .. tostring(cfgPath))
             for line in content:gmatch("[^\r\n]+") do
                 local s = line:gsub("^%s+", ""):gsub("%s+$", "")
                 if s ~= "" and s:sub(1, 1) ~= "#" then
@@ -87,13 +89,13 @@ Game.AddCommand("cl_status", "检查所有优化模组的加载状态", function
                 end
             end
         else
-            print("  [--] AILod.cfg 不存在或读不到")
-            print("       路径: " .. tostring(cfgPath))
+            print(L("  [--] AILod.cfg 不存在或读不到", "  [--] AILod.cfg missing or unreadable"))
+            print(L("       路径: ", "       path: ") .. tostring(cfgPath))
         end
     end
 
     print("")
-    print("[C# 层]（启动日志里搜 [LAPA-StatusThrottle] / [LAPA-AILod]）")
+    print(L("[C# 层]（启动日志里搜 [LAPA-StatusThrottle] / [LAPA-AILod]）", "[C# layer] (search [LAPA-StatusThrottle] / [LAPA-AILod] in startup logs)"))
 
     local ci = TryRead(function() return Game.characterUpdateInterval end)
     local mi = TryRead(function() return Game.mapEntityUpdateInterval end)
@@ -101,17 +103,17 @@ Game.AddCommand("cl_status", "检查所有优化模组的加载状态", function
     print(string.format("  characterUpdateInterval  = %s", tostring(ci)))
     print(string.format("  mapEntityUpdateInterval  = %s", tostring(mi)))
     print(string.format("  poweredUpdateInterval    = %s", tostring(pi)))
-    print("  （这三个值被改过 → Performance Fix 或 LAPAPerf 在管）")
+    print(L("  （这三个值被改过 → Performance Fix 或 LAPAPerf 在管）", "  (these values are overridden → managed by Performance Fix or LAPAPerf)"))
 
     ---------------------------------------------------------------
     -- 三、运行时指标
     ---------------------------------------------------------------
     print("")
-    print("[运行时]")
+    print(L("[运行时]", "[Runtime]"))
 
     local acc = TryRead(function() return Timer.AccumulatorMax end)
     if acc then
-        print(string.format("  Timer.AccumulatorMax = %.3f 秒", acc))
+        print(string.format(L("  Timer.AccumulatorMax = %.3f 秒", "  Timer.AccumulatorMax = %.3f s"), acc))
     end
 
     -- 角色数
@@ -119,24 +121,24 @@ Game.AddCommand("cl_status", "检查所有优化模组的加载状态", function
     pcall(function()
         for _ in Character.CharacterList do n = n + 1 end
     end)
-    print(string.format("  当前角色总数 = %d", n))
+    print(string.format(L("  当前角色总数 = %d", "  Characters = %d"), n))
 
     -- 物品数
     local items = 0
     pcall(function()
         for _ in Item.ItemList do items = items + 1 end
     end)
-    print(string.format("  当前物品总数 = %d", items))
+    print(string.format(L("  当前物品总数 = %d", "  Items = %d"), items))
 
     ---------------------------------------------------------------
     -- 四、命令提示
     ---------------------------------------------------------------
     print("")
-    print("[其它诊断命令]")
-    print("  cl_perf          帧时间统计（LAPAPerf）")
-    print("  cl_perf_mode     兼容/独立模式")
-    print("  cl_light_probe   光照度与物种判定（LAPALight）")
-    print("  cl_light         切换光照感知")
+    print(L("[其它诊断命令]", "[Other diagnostic commands]"))
+    print(L("  cl_perf          帧时间统计（LAPAPerf）", "  cl_perf          frame time stats (LAPAPerf)"))
+    print(L("  cl_perf_mode     兼容/独立模式", "  cl_perf_mode     compatibility/standalone mode"))
+    print(L("  cl_light_probe   光照度与物种判定（LAPALight）", "  cl_light_probe   light sampling and species check (LAPALight)"))
+    print(L("  cl_light         切换光照感知", "  cl_light         toggle light awareness"))
     print("========================================")
     print("")
 end)

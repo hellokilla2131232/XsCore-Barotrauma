@@ -19,6 +19,8 @@ local MOD_PATH = select(1, ...) or ""
 MOD_PATH = MOD_PATH:gsub("\\", "/")
 if MOD_PATH ~= "" and MOD_PATH:sub(-1) ~= "/" then MOD_PATH = MOD_PATH .. "/" end
 
+local L = _G.LAPA_L or function(zh, en) return zh end
+
 local function Safe(fn, default)
     local ok, v = pcall(fn)
     if ok then return v end
@@ -44,25 +46,25 @@ local function Now()
 end
 
 -- 安全读取颜色/布尔
-local function Bool(b) return b and "是" or "否" end
+local function Bool(b) return b and L("是", "yes") or L("否", "no") end
 
 ---------------------------------------------------------------------
 -- 分区：环境
 ---------------------------------------------------------------------
 local function SectionEnv()
-    W("========== 环境 ==========")
-    W("生成时间      : " .. Now())
+    W(L("========== 环境 ==========", "========== Environment =========="))
+    W(L("生成时间      : ", "Generated at  : ") .. Now())
     -- 版本：多个候选
     -- 1.15 里 GameMain.Version 是 static Version 字段
     local ver = Safe(function() return GameMain.Version end, nil)
              or Safe(function() return Game.Version end, nil)
              or Safe(function() return Game.VersionString end, nil)
-    W("游戏版本      : " .. (ver and tostring(ver) or "读不到"))
+    W(L("游戏版本      : ", "Game version  : ") .. (ver and tostring(ver) or L("读不到", "unavailable")))
 
     -- LuaCs 版本：试多个入口
     local lv = Safe(function() return LuaCsSetup.Instance.Version end, nil)
             or Safe(function() return LuaCsSetup.Version end, nil)
-    W("LuaCs 版本    : " .. (lv and tostring(lv) or "读不到"))
+    W(L("LuaCs 版本    : ", "LuaCs version : ") .. (lv and tostring(lv) or L("读不到", "unavailable")))
 
     -- 各 interval
     W("characterUpdateInterval : " .. tostring(Safe(function() return Game.characterUpdateInterval end, "?")))
@@ -76,35 +78,35 @@ end
 -- 分区：我们的模组
 ---------------------------------------------------------------------
 local function SectionOurMods()
-    W("========== 我们的优化模组 ==========")
+    W(L("========== 我们的优化模组 ==========", "========== Our optimization mods =========="))
 
     -- ---- Lua 层 ----
-    W("[Lua 层]")
+    W(L("[Lua 层]", "[Lua layer]"))
 
     local pf = Safe(function() return PerformanceFix ~= nil end, false)
-    W(Fmt("  Performance Fix          : %s", pf and "已加载" or "未加载"))
+    W(Fmt("  Performance Fix          : %s", pf and L("已加载", "loaded") or L("未加载", "not loaded")))
 
     local xp = Safe(function() return LAPAPerf ~= nil end, false)
-    W(Fmt("  LAPAPerf（战斗感知）        : %s", xp and "已加载" or "未加载"))
+    W(Fmt(L("  LAPAPerf（战斗感知）        : %s", "  LAPAPerf (combat awareness)  : %s"), xp and L("已加载", "loaded") or L("未加载", "not loaded")))
     if xp then
         local mode = Safe(function() return LAPAPerf.Mode end, nil)
         local radius = Safe(function() return LAPAPerf.CFG and LAPAPerf.CFG.CombatRadius end, nil)
-        if mode then W("      模式                    : " .. tostring(mode)) end
-        if radius then W("      战区半径                : " .. tostring(radius)) end
+        if mode then W(L("      模式                    : ", "      mode                  : ") .. tostring(mode)) end
+        if radius then W(L("      战区半径                : ", "      combat radius         : ") .. tostring(radius)) end
     end
 
     local xl = Safe(function() return LAPALight ~= nil end, false)
-    W(Fmt("  LAPALight（光照感知）        : %s", xl and "已加载" or "未加载"))
+    W(Fmt(L("  LAPALight（光照感知）        : %s", "  LAPALight (light awareness)  : %s"), xl and L("已加载", "loaded") or L("未加载", "not loaded")))
     if xl then
         local mf = Safe(function() return LAPALight.CFG and LAPALight.CFG.MinFactor end, nil)
         local ub = Safe(function() return LAPALight.CFG and LAPALight.CFG.UnlimitedBase end, nil)
-        if mf then W(Fmt("      全黑系数                : %.2f", mf)) end
-        if ub then W("      本地生物基数            : " .. tostring(ub)) end
+        if mf then W(Fmt(L("      全黑系数                : %.2f", "      dark factor           : %.2f"), mf)) end
+        if ub then W(L("      本地生物基数            : ", "      local creature base   : ") .. tostring(ub)) end
     end
 
     -- ---- C# 层：直接读诊断日志 ----
     WL()
-    W("[C# 层]（读自 *_diag.log 最后一条统计）")
+    W(L("[C# 层]（读自 *_diag.log 最后一条统计）", "[C# layer] (last stats line from *_diag.log)"))
 
     -- 多路径回退：MOD_PATH → 游戏根目录 LocalMods → 工坊目录
     -- 返回 (内容, 成功的路径)
@@ -151,25 +153,25 @@ local function SectionOurMods()
         local stat  = LastLine(stLog, "统计 |")
         local probe = LastLine(stLog, "探针 |")
         local fps   = LastLine(stLog, "帧率 |")
-        W("  LAPA-StatusThrottle : " .. (stat or "尚未产生统计（开局不足 30 秒）"))
-        if fps   then W("  帧率             : " .. fps) end
-        if probe then W("  范围遍历探针     : " .. probe) end
+        W("  LAPA-StatusThrottle : " .. (stat or L("尚未产生统计（开局不足 30 秒）", "no stats yet (less than 30s into the round)")))
+        if fps   then W(L("  帧率             : ", "  FPS             : ") .. fps) end
+        if probe then W(L("  范围遍历探针     : ", "  range probe     : ") .. probe) end
     else
-        W("  StatusThrottle_diag.log : 读不到")
+        W(L("  StatusThrottle_diag.log : 读不到", "  StatusThrottle_diag.log : unavailable"))
     end
 
     local alLog = ReadDiag("AILod_diag.log")
     if alLog then
         local loaded = LastLine(alLog, "OnLoadCompleted")
-        W("  LAPA-AILod          : " .. (loaded or "无 OnLoadCompleted 记录"))
+        W("  LAPA-AILod          : " .. (loaded or L("无 OnLoadCompleted 记录", "no OnLoadCompleted record")))
     else
-        W("  AILod_diag.log   : 读不到")
+        W(L("  AILod_diag.log   : 读不到", "  AILod_diag.log   : unavailable"))
     end
 
     -- 把尝试过的路径列出来，方便定位是路径错还是权限错
     if #_diagProbe > 0 then
-        W("  --- 路径探测 ---")
-        W("  MOD_PATH = " .. (MOD_PATH ~= "" and MOD_PATH or "(空)"))
+        W(L("  --- 路径探测 ---", "  --- path probe ---"))
+        W("  MOD_PATH = " .. (MOD_PATH ~= "" and MOD_PATH or L("(空)", "(empty)")))
         for _, p in ipairs(_diagProbe) do W("  " .. p) end
     end
     WL()
@@ -179,31 +181,31 @@ end
 -- 分区：运行时数据
 ---------------------------------------------------------------------
 local function SectionRuntime()
-    W("========== 运行时 ==========")
+    W(L("========== 运行时 ==========", "========== Runtime =========="))
 
     local chars = 0
     Safe(function()
         for _ in Character.CharacterList do chars = chars + 1 end
     end)
-    W("角色总数        : " .. chars)
+    W(L("角色总数        : ", "Characters      : ") .. chars)
 
     local items = 0
     Safe(function()
         for _ in Item.ItemList do items = items + 1 end
     end)
-    W("物品总数        : " .. items)
+    W(L("物品总数        : ", "Items           : ") .. items)
 
     local subs = 0
     Safe(function()
         for _ in Submarine.Loaded do subs = subs + 1 end
     end)
-    W("已加载潜艇      : " .. subs)
+    W(L("已加载潜艇      : ", "Loaded submarines: ") .. subs)
 
     -- 玩家位置
     local ctrl = Safe(function() return Character.Controlled end, nil)
     if ctrl then
-        W("玩家角色        : " .. tostring(Safe(function() return ctrl.Name end, "?")))
-        W("玩家位置        : " .. tostring(Safe(function()
+        W(L("玩家角色        : ", "Player character: ") .. tostring(Safe(function() return ctrl.Name end, "?")))
+        W(L("玩家位置        : ", "Player position : ") .. tostring(Safe(function()
             return string.format("%.0f, %.0f", ctrl.WorldPosition.X, ctrl.WorldPosition.Y)
         end, "?")))
     end
@@ -214,8 +216,8 @@ end
 -- 分区：AI 状态抽样（判断 AILod 有没有用）
 ---------------------------------------------------------------------
 local function SectionAI()
-    W("========== AI 抽样（最多 15 个非玩家）==========")
-    W(Fmt("%-4s %-22s %-16s %-10s %-12s %s", "ID", "名称", "AIState", "速度", "距最近玩家", "是否人类"))
+    W(L("========== AI 抽样（最多 15 个非玩家）==========", "========== AI sample (up to 15 non-players) =========="))
+    W(Fmt("%-4s %-22s %-16s %-10s %-12s %s", "ID", L("名称", "Name"), "AIState", L("速度", "Speed"), L("距最近玩家", "Dist to player"), L("是否人类", "Human?")))
 
     local count = 0
     Safe(function()
@@ -263,7 +265,7 @@ local function SectionAI()
         end
     end)
 
-    if count == 0 then W("  （当前没有 AI 角色）") end
+    if count == 0 then W(L("  （当前没有 AI 角色）", "  (no AI characters)")) end
     WL()
 end
 
@@ -271,7 +273,7 @@ end
 -- 分区：潜艇电力（如果玩家在船上）
 ---------------------------------------------------------------------
 local function SectionPower()
-    W("========== 玩家潜艇电力 ==========")
+    W(L("========== 玩家潜艇电力 ==========", "========== Player submarine power =========="))
 
     local sub = Safe(function()
         local c = Character.Controlled
@@ -279,12 +281,12 @@ local function SectionPower()
     end, nil)
 
     if not sub then
-        W("  （玩家不在潜艇上）")
+        W(L("  （玩家不在潜艇上）", "  (player is not on a submarine)"))
         WL()
         return
     end
 
-    W("潜艇名称        : " .. tostring(Safe(function() return sub.Info and sub.Info.Name end, "?")))
+    W(L("潜艇名称        : ", "Submarine name  : ") .. tostring(Safe(function() return sub.Info and sub.Info.Name end, "?")))
 
     Safe(function()
         local reactors, sc, jb = 0, 0, 0
@@ -297,9 +299,9 @@ local function SectionPower()
                 end
             end
         end
-        W("反应堆          : " .. reactors)
-        W("超级电容器      : " .. sc)
-        W("接线盒          : " .. jb)
+        W(L("反应堆          : ", "Reactors        : ") .. reactors)
+        W(L("超级电容器      : ", "Supercapacitors : ") .. sc)
+        W(L("接线盒          : ", "Junction boxes  : ") .. jb)
     end)
 
     WL()
@@ -309,10 +311,10 @@ end
 -- 分区：已知问题提示
 ---------------------------------------------------------------------
 local function SectionNotes()
-    W("========== 已知提示 ==========")
-    W("  1. GetItemsCache 命中率需要玩一会儿才有数据（刚启动 0% 正常）")
-    W("  2. C# 层状态读自 StatusThrottle_diag.log / AILod_diag.log，若显示读不到请先确认插件已加载")
-    W("  3. 如果 EA 报 ambiguous method signature，是 EA 自己的兼容问题")
+    W(L("========== 已知提示 ==========", "========== Notes =========="))
+    W(L("  1. GetItemsCache 命中率需要玩一会儿才有数据（刚启动 0% 正常）", "  1. GetItemsCache hit rate needs some play time (0% right after start is normal)"))
+    W(L("  2. C# 层状态读自 StatusThrottle_diag.log / AILod_diag.log，若显示读不到请先确认插件已加载", "  2. C# status is read from StatusThrottle_diag.log / AILod_diag.log; if unavailable, confirm the plugins are loaded"))
+    W(L("  3. 如果 EA 报 ambiguous method signature，是 EA 自己的兼容问题", "  3. If EA reports ambiguous method signature, it is EA's own compatibility issue"))
     WL()
 end
 
@@ -349,12 +351,12 @@ end
 ---------------------------------------------------------------------
 -- 主命令
 ---------------------------------------------------------------------
-Game.AddCommand("cl_report", "生成诊断报告到 cl_report.txt", function()
+Game.AddCommand("cl_report", L("生成诊断报告到 cl_report.txt", "Write a diagnostic report to cl_report.txt"), function()
     lines = {}
 
     W("##############################################################")
-    W("#  Barotrauma 诊断报告")
-    W("#  由 LAPA 的 cl_report 生成")
+    W(L("#  Barotrauma 诊断报告", "#  Barotrauma diagnostic report"))
+    W(L("#  由 LAPA 的 cl_report 生成", "#  Generated by LAPA cl_report"))
     W("##############################################################")
     WL()
 
@@ -366,7 +368,7 @@ Game.AddCommand("cl_report", "生成诊断报告到 cl_report.txt", function()
     SectionNotes()
 
     W("##############################################################")
-    W("#  报告结束")
+    W(L("#  报告结束", "#  End of report"))
     W("##############################################################")
 
     local content = table.concat(lines, "\n")
@@ -403,15 +405,15 @@ Game.AddCommand("cl_report", "生成诊断报告到 cl_report.txt", function()
     -- 控制台反馈
     print("")
     print("========================================")
-    print("  诊断报告已生成")
+    print(L("  诊断报告已生成", "  Diagnostic report generated"))
     print("========================================")
     if written then
-        print("  路径: " .. written)
+        print(L("  路径: ", "  Path: ") .. written)
     else
-        print("  !! 写文件失败，改为直接输出到控制台")
+        print(L("  !! 写文件失败，改为直接输出到控制台", "  !! Failed to write file; printing to console instead"))
         for _, l in ipairs(lines) do print(l) end
     end
-    print("  行数: " .. #lines)
+    print(L("  行数: ", "  Lines: ") .. #lines)
     print("========================================")
     print("")
 end)
@@ -419,14 +421,14 @@ end)
 ---------------------------------------------------------------------
 -- cl_fps：直接打印当前帧率，用于光照/特效/画质开关前后的对比
 ---------------------------------------------------------------------
-Game.AddCommand("cl_fps", "显示最近记录的帧率（读自诊断日志，最多延迟 30 秒）", function()
+Game.AddCommand("cl_fps", L("显示最近记录的帧率（读自诊断日志，最多延迟 30 秒）", "Show the latest recorded frame rate (from the diag log, up to 30s delay)"), function()
     -- LuaCs 不导出 GameMain 静态类，只能从 C# 侧写的日志里读
     local log = Safe(function() return System.IO.File.ReadAllText(MOD_PATH .. "StatusThrottle_diag.log") end, nil)
     if not log then log = Safe(function() return File.Read(MOD_PATH .. "StatusThrottle_diag.log") end, nil) end
 
     if not log then
-        print("[cl_fps] 读不到 StatusThrottle_diag.log")
-        print("  请确认 LAPA-StatusThrottle 已加载（控制台搜 [LAPA-StatusThrottle] 已加载）")
+        print(L("[cl_fps] 读不到 StatusThrottle_diag.log", "[cl_fps] Cannot read StatusThrottle_diag.log"))
+        print(L("  请确认 LAPA-StatusThrottle 已加载（控制台搜 [LAPA-StatusThrottle] 已加载）", "  Confirm LAPA-StatusThrottle is loaded (search [LAPA-StatusThrottle] in the console)"))
         return
     end
 
@@ -436,14 +438,14 @@ Game.AddCommand("cl_fps", "显示最近记录的帧率（读自诊断日志，�
     end
 
     if not last then
-        print("[cl_fps] 日志里还没有帧率记录（游戏跑满 30 秒后才会写第一条）")
+        print(L("[cl_fps] 日志里还没有帧率记录（游戏跑满 30 秒后才会写第一条）", "[cl_fps] No FPS entry in the log yet (the first is written after 30s in game)"))
         return
     end
 
-    print("[cl_fps] 最近记录的帧率：")
-    if prev then print("  上一条: " .. prev) end
-    print("  最新  : " .. last)
+    print(L("[cl_fps] 最近记录的帧率：", "[cl_fps] Last recorded frame rate:"))
+    if prev then print(L("  上一条: ", "  Previous: ") .. prev) end
+    print(L("  最新  : ", "  Latest  : ") .. last)
     print("")
-    print("  对比方法：改画质/光照后等 30 秒以上，再敲一次 cl_fps")
-    print("  更快的办法：设置 → 图形 → 打开「显示帧率」，屏幕角落会实时显示")
+    print(L("  对比方法：改画质/光照后等 30 秒以上，再敲一次 cl_fps", "  To compare: change graphics/lighting, wait 30+ seconds, run cl_fps again"))
+    print(L("  更快的办法：设置 → 图形 → 打开「显示帧率」，屏幕角落会实时显示", "  Faster: Settings → Graphics → enable Show FPS to see it live in the corner"))
 end)

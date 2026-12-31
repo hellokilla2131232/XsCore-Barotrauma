@@ -1,15 +1,16 @@
 # LAPA 性能优化 for Barotrauma
 
-[![下载最新版](https://img.shields.io/badge/%E4%B8%8B%E8%BD%BD-%E6%9C%80%E6%96%B0%E7%89%88-brightgreen?style=for-the-badge)](https://github.com/hellokilla2131232/LAPA-Barotrauma/releases/latest)
-[![Barotrauma](https://img.shields.io/badge/Barotrauma-1.15.41.0-blue)](https://github.com/hellokilla2131232/LAPA-Barotrauma)
+[![下载最新版](https://img.shields.io/badge/%E4%B8%8B%E8%BD%BD-%E6%9C%80%E6%96%B0%E7%89%88-brightgreen?style=for-the-badge)](https://github.com/hellokilla2131232/XsCore-Barotrauma/releases/latest)
+[![Barotrauma](https://img.shields.io/badge/Barotrauma-1.15.41.0-blue)](https://github.com/hellokilla2131232/XsCore-Barotrauma)
 [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
-[![Release](https://img.shields.io/github/v/release/hellokilla2131232/LAPA-Barotrauma)](https://github.com/hellokilla2131232/LAPA-Barotrauma/releases)
+[![Release](https://img.shields.io/github/v/release/hellokilla2131232/XsCore-Barotrauma)](https://github.com/hellokilla2131232/XsCore-Barotrauma/releases)
 
 > 面向《潜渊症》的纯优化模组，专门解决「AI 交战时卡顿」。
-> 模组版本：**1.5.2** ｜ 适配游戏：**1.15.41.0**
+> 模组版本：**1.6.0** ｜ 适配游戏：**1.15.41.0**
+> 界面语言：自动跟随游戏语言（中文游戏 / English）；可在 ESC →「LAPA · AI LOD」面板勾选 English UI，或在 `AILod.cfg` 里设 `language=zh|en|auto`
 > 唯一前提：**LuaCs 的 C# 脚本开关必须打开**
 
-**下载地址**：<https://github.com/hellokilla2131232/LAPA-Barotrauma/releases/latest>
+**下载地址**：<https://github.com/hellokilla2131232/XsCore-Barotrauma/releases/latest>
 
 English guide: see [README.en.md](README.en.md)
 
@@ -20,20 +21,20 @@ English guide: see [README.en.md](README.en.md)
 | 重复劳动 | 谁在重复 | 拦法 |
 |---|---|---|
 | `<StatusEffect type="Always">` 没写 `interval` → 每帧执行 | 引擎，按内容包里的 XML 走 | 同一实例 1 秒才真执行一次 |
-| 站桩 NPC 每帧跑完整 `Update`（寻路+感知+状态机） | 前哨站 AI | 远场闲置单位降到 0.25 秒一次 |
+| 站桩 NPC 每帧跑完整 `Update`（寻路+感知+状态机） | 前哨站 AI | 远场闲置单位降到 0.35 秒一次 |
 | 每个 AI 各自全量遍历物品表并新建 `List` | `AIObjectiveGetItem` | 按船缓存 0.5 秒，所有 AI 共享一份 |
 
 结果：状态效果调用量降 **27.5%**（549,720 次中拦截 151,400 次，1.13.5.0 实测数据），物品遍历从「33 份重复」降到「1 份复用」。
 
 ## 更新日志
 
-完整变更记录见 [changes.md](changes.md)。最新发布在 [Releases](https://github.com/hellokilla2131232/LAPA-Barotrauma/releases) 页面。
+完整变更记录见 [changes.md](changes.md)。最新发布在 [Releases](https://github.com/hellokilla2131232/XsCore-Barotrauma/releases) 页面。
 
 ## 安装
 
 ### 1. 下载并放置
 
-从 [Releases](https://github.com/hellokilla2131232/LAPA-Barotrauma/releases/latest) 下载 **`LAPA-v*.zip`**，解压到游戏根目录，得到：
+从 [Releases](https://github.com/hellokilla2131232/XsCore-Barotrauma/releases/latest) 下载 **`LAPA-v*.zip`**，解压到游戏根目录，得到：
 
 ```
 Barotrauma/LocalMods/LAPA 性能优化/   CSharp/Client 下 4 个 .cs + Lua/Autorun 下 5 个 .lua
@@ -112,10 +113,10 @@ C# 开关关掉的话，三个插件不会编译，剩下的只有 Lua 那部分
 | 键 | 默认 | 说明 |
 |---|---|---|
 | `enabled` | `true` | AILod 总开关 |
-| `farRadius` | `2000` | 远场半径（像素），超出才降频 |
-| `idleInterval` | `0.25` | 降频后的更新间隔（秒） |
+| `farRadius` | `1510` | 远场半径（像素），超出才降频 |
+| `idleInterval` | `0.35` | 降频后的更新间隔（秒） |
 | `combatAuto` | `true` | 战斗中自动把远场缩到 25% |
-| `targetInterval` | `3` | AI 目标重算间隔（帧），1 = 每帧 |
+| `targetInterval` | `5` | AI 目标重算间隔（帧），1 = 每帧 |
 
 ### 状态效果节流
 
@@ -125,7 +126,8 @@ C# 开关关掉的话，三个插件不会编译，剩下的只有 Lua 那部分
 | `behaviorExempt` | `1` | 可手持 / 武器 / 引信的效果不节流 |
 | `payloadExempt` | `1` | 带伤害 / 爆炸的效果不节流 |
 | **`applyInterval`** | **`3`** | **`Character.ApplyStatusEffects` 每 N 帧执行一次。0/1 = 关闭** |
-| `projInterval` | `0` | `Character.UpdateProjSpecific` 每 N 帧一次。**实测无效，保持 0** |
+| `projInterval` | `3` | `Character.UpdateProjSpecific` 每 N 帧一次。0/1 = 关闭 |
+| `seInterval` | `1` | `StatusEffect.UpdateAll` 每 N 帧一次。1 = 每帧（默认，避免炮塔瞄准表现打架） |
 
 `applyInterval` 会累积跳过的 `deltaTime`，下次执行时一并补上，所以回血、中毒这类按 dt 累加的效果不会被少算。
 
@@ -148,10 +150,22 @@ C# 开关关掉的话，三个插件不会编译，剩下的只有 Lua 那部分
 
 | 键 | 默认 | 说明 |
 |---|---|---|
-| `itemSpread` | `0` | 物品时间片分散：`0` 关闭，可选 `2` / `4` / `8` / `16` |
+| `itemSpread` | `4` | 物品时间片分散：`0` 关闭，可选 `2` / `4` / `8` / `16`（Controller / Turret 不受影响） |
 | `itemSpreadAccum` | `0` | `1` = 累积 deltaTime（配合 `itemSpread`） |
 | `modAttrib` | `0` | `1` = 启用模组级耗时归因 |
 | `diag` | `0` | 诊断等级：`0` 关（默认，不写文件）/ `1` 基础 / `2` 全量 |
+| `adaptiveQuality` | `1` | `1` = 柔性降质（按帧时间自动降/升光照与粒子上限） |
+| `experimental` | `1` | `1` = 允许实验性功能（关掉会强制把 itemSpread / 缓存 / 柔性降质归零） |
+
+### 渲染 / 语言
+
+| 键 | 默认 | 说明 |
+|---|---|---|
+| `lightShadowOff` | `0` | `1` = 关闭光源阴影投射（默认保留原版光影） |
+| `lightBehindOff` | `0` | `1` = 关闭潜艇背光渲染（默认保留原版） |
+| `visibleLightLimit` | `0` | `0` = 不干预；`16~512` = 参与光照贴图的光源上限 |
+| `particleLimit` | `0` | `0` = 不干预；`16~5000` = 粒子总数上限 |
+| `language` | `auto` | 界面语言：`auto` 跟随游戏/系统，`zh` 中文，`en` English |
 
 改完 cfg 后 C# 侧会在 5 秒内重读，不用重启游戏。面板改动同样经 cfg 生效。
 
@@ -162,7 +176,7 @@ C# 开关关掉的话，三个插件不会编译，剩下的只有 Lua 那部分
 | 模块 | 层 | 管什么 | 参数 |
 |---|---|---|---|
 | **StatusThrottlePlugin** | C# | 状态效果节流 + `ApplyStatusEffects` 帧节流 | `Always` 且 `interval<=0` → 1.0s 一次；`applyInterval=3` 时 `Character.ApplyStatusEffects` 每 3 帧一次（带 dt 补偿） |
-| **AILodPlugin** | C# | AI 距离分级 + 战斗自适应 | 远场可调（默认 2000px）、闲置降频至 0.25s、战斗中自动缩到 25% |
+| **AILodPlugin** | C# | AI 距离分级 + 战斗自适应 | 远场可调（默认 1510px）、闲置降频至 0.35s、战斗中自动缩到 25% |
 | **GetItemsCachePlugin** | C# | `Submarine.GetItems` 缓存 | TTL 0.50s、按船实例、只缓存 `alsoFromConnectedSubs=true` |
 | **CacheExtPlugin** | C# | 调用热点缓存 | `GetDistanceToClosestPlayer`（O(n²)→O(1)，默认开）、`Item.GetComponent<T>`、`Affliction.GetActiveEffect`、`Submarine.GetHulls`（后三项默认关） |
 | **TargetThrottle**（合并进 AILod） | C# | AI 目标选择节流 | 每个怪物每 3 帧算一次 `UpdateTargets`，省 66% |
@@ -214,7 +228,7 @@ C# 开关关掉的话，三个插件不会编译，剩下的只有 Lua 那部分
 
 ```
 [LAPA-StatusThrottle] 已加载 | interval字段=Interval | type字段=Type(属性) | 已 patch N 个 Apply 重载 | 节流 1.00s
-[LAPA-AILod] 已加载 | 远场 6000px | 闲置 AI 降频至 0.25s | 已 patch N 个 Update 重载
+[LAPA-AILod] 已加载 | 远场 1510px | 闲置 AI 降频至 0.35s | 已 patch N 个 Update 重载
 [LAPA-GetItemsCache] 初始化 | TTL=0.50s | 缓存 Submarine.GetItems，所有 AI 共享
 [LAPA-Perf] 已启用：模式=独立/兼容 | 战区半径=3000
 ```

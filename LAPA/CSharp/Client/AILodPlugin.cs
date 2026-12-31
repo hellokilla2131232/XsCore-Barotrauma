@@ -292,7 +292,7 @@ namespace LAPA.AILod
         }
 
         // ---------- 诊断日志（控制台不好搜，直接写文件）----------
-        // 诊断等级与 StatusThrottle 保持一致：0=关 1=基础(默认) 2=全量
+        // 诊断等级与 StatusThrottle 保持一致：0=关(默认，不写任何日志文件) 1=基础 2=全量
         private static int _diagLevel = 0;
         private const long DiagMaxBytes = 1L * 1024 * 1024;   // 1 MB
         private static long _diagBytes = -1;
@@ -384,8 +384,8 @@ namespace LAPA.AILod
                     "# projInterval : 声音和界面多久刷新一次（帧），0 或 1 = 关闭\n" +
                     "#\n" +
                     "# ===== 渲染 =====\n" +
-                    "# lightShadowOff : 1 = 关闭光源阴影投射（默认开）\n" +
-                    "# lightBehindOff : 1 = 关闭潜艇背光渲染（默认开）\n" +
+                    "# lightShadowOff : 1 = 关闭光源阴影投射（默认关）\n" +
+                    "# lightBehindOff : 1 = 关闭潜艇背光渲染（默认关）\n" +
                     "# visibleLightLimit: 0 = 不干预，16~512 = 光源上限\n" +
                     "# particleLimit  : 0 = 不干预，16~5000 = 粒子上限\n" +
                     "# adaptiveQuality: 1 = 柔性降质（默认开，实验性）\n" +
@@ -405,8 +405,9 @@ namespace LAPA.AILod
                     "farRadius=1510\n" +
                     "idleInterval=0.35\n" +
                     "enabled=true\n" +
+                    "language=auto\n" +
                     "combatAuto=true\n" +
-                    "statusMode=medium\n" +
+                    "statusMode=safe\n" +
                     "targetInterval=5\n" +
                     "itemsCacheTtl=0.50\n" +
                     "behaviorExempt=1\n" +
@@ -417,8 +418,8 @@ namespace LAPA.AILod
                     "diag=0\n" +
                     "applyInterval=3\n" +
                     "seInterval=1\n" +
-                    "lightShadowOff=1\n" +
-                    "lightBehindOff=1\n" +
+                    "lightShadowOff=0\n" +
+                    "lightBehindOff=0\n" +
                     "visibleLightLimit=0\n" +
                     "particleLimit=0\n" +
                     "adaptiveQuality=1\n" +

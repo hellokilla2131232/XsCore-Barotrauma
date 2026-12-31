@@ -14,6 +14,8 @@
 LAPAPerf = LAPAPerf or {}
 LAPAPerf.Path = table.pack(...)[1]
 
+local L = _G.LAPA_L or function(zh, en) return zh end
+
 local CFG = {
     Enabled            = true,
 
@@ -150,9 +152,9 @@ local function DetectEnv()
     end)
     CompatMode = ok and present or false
     if CompatMode then
-        print("[LAPA-Perf] 检测到 Performance Fix，进入兼容模式：不接管间隔与优先级表，只追加战斗参与者")
+        print(L("[LAPA-Perf] 检测到 Performance Fix，进入兼容模式：不接管间隔与优先级表，只追加战斗参与者", "[LAPA-Perf] Performance Fix detected: compatibility mode (keeps its intervals and priority table, only appends combat participants)"))
     else
-        print("[LAPA-Perf] 未检测到 Performance Fix，进入独立模式：自行管理间隔与优先级")
+        print(L("[LAPA-Perf] 未检测到 Performance Fix，进入独立模式：自行管理间隔与优先级", "[LAPA-Perf] Performance Fix not found: standalone mode (manages intervals and priority itself)"))
     end
 end
 
@@ -169,7 +171,7 @@ local function ApplyGlobalIntervals()
         Timer.AccumulatorMax = CFG.AccumulatorMaxMs / 1000
     end)
     if not ok then
-        print("[LAPA-Perf] 应用全局间隔失败：" .. tostring(err))
+        print(L("[LAPA-Perf] 应用全局间隔失败：", "[LAPA-Perf] failed to apply global intervals: ") .. tostring(err))
     end
 end
 
@@ -333,7 +335,7 @@ local function Rescan()
     end
 
     lastScan = Timer.GetTime()
-    modeTag = CompatMode and "兼容(追加)" or "独立(接管)"
+    modeTag = CompatMode and L("兼容(追加)", "compat(append)") or L("独立(接管)", "standalone(takeover)")
 end
 
 -- ===================== 帧时间统计 =====================
@@ -372,9 +374,9 @@ Hook.Add("loaded", "LAPAPerf.init", function()
     DetectEnv()
     ApplyGlobalIntervals()
     Timer.Wait(function() Rescan() end, 1500)
-    print(string.format("[LAPA-Perf] 已启用 | 模式=%s | 战区半径=%d | %s",
+    print(string.format(L("[LAPA-Perf] 已启用 | 模式=%s | 战区半径=%d | %s", "[LAPA-Perf] enabled | mode=%s | combat radius=%d | %s"),
         modeTag, CFG.CombatRadius,
-        CompatMode and "间隔由 Performance Fix 管理" or ("远场角色间隔=" .. CFG.FarCharacterInterval)))
+        CompatMode and L("间隔由 Performance Fix 管理", "intervals managed by Performance Fix") or (L("远场角色间隔=", "far character interval=") .. CFG.FarCharacterInterval)))
 end)
 
 Hook.Add("roundStart", "LAPAPerf.round", function()
@@ -433,40 +435,40 @@ Hook.Add("characterCreated", "LAPAPerf.spawn", function(character)
 end)
 
 -- ===================== 控制台 =====================
-Game.AddCommand("cl_perf", "LAPAPerf：打印帧时间统计与当前模式", function()
+Game.AddCommand("cl_perf", L("LAPAPerf：打印帧时间统计与当前模式", "LAPAPerf: print frame time stats and current mode"), function()
     local avg, mx, n = FrameStats()
     if avg == nil then
-        print("[LAPA-Perf] 还没有采样数据")
+        print(L("[LAPA-Perf] 还没有采样数据", "[LAPA-Perf] no samples yet"))
         return
     end
     local fps = 0
     if avg > 0 then fps = 1 / avg end
-    print(string.format("[LAPA-Perf] 模式=%s | 采样 %d 帧 | 平均 %.2f ms (约 %.0f FPS) | 最长 %.1f ms | P0 实体 %d",
+    print(string.format(L("[LAPA-Perf] 模式=%s | 采样 %d 帧 | 平均 %.2f ms (约 %.0f FPS) | 最长 %.1f ms | P0 实体 %d", "[LAPA-Perf] mode=%s | %d frames sampled | avg %.2f ms (~%.0f FPS) | max %.1f ms | P0 entities %d"),
         modeTag, n, avg * 1000, fps, mx * 1000, p0Count))
 end)
 
-Game.AddCommand("cl_perf_toggle", "LAPAPerf：开关本模组（兼容模式下只停追加，不影响 Performance Fix）", function()
+Game.AddCommand("cl_perf_toggle", L("LAPAPerf：开关本模组（兼容模式下只停追加，不影响 Performance Fix）", "LAPAPerf: toggle this mod (in compatibility mode only stops appending; Performance Fix unaffected)"), function()
     CFG.Enabled = not CFG.Enabled
     if CFG.Enabled then
         ApplyGlobalIntervals()
         Rescan()
-        print("[LAPA-Perf] 已开启（模式=" .. modeTag .. "）")
+        print(L("[LAPA-Perf] 已开启（模式=", "[LAPA-Perf] enabled (mode=") .. modeTag .. "）")
     else
         if not CompatMode then
             RestoreGlobalIntervals()
             pcall(function() Game.ClearPriorityCharacter() end)
             pcall(function() Game.ClearPriorityItem() end)
         end
-        print("[LAPA-Perf] 已关闭（兼容模式：Performance Fix 不受影响）")
+        print(L("[LAPA-Perf] 已关闭（兼容模式：Performance Fix 不受影响）", "[LAPA-Perf] disabled (compatibility mode: Performance Fix unaffected)"))
     end
 end)
 
-Game.AddCommand("cl_perf_mode", "LAPAPerf：显示当前运行模式与冲突状态", function()
-    print(string.format("[LAPA-Perf] 兼容模式=%s | ManageIntervals=%s | P0=%d",
+Game.AddCommand("cl_perf_mode", L("LAPAPerf：显示当前运行模式与冲突状态", "LAPAPerf: show current mode and conflict status"), function()
+    print(string.format(L("[LAPA-Perf] 兼容模式=%s | ManageIntervals=%s | P0=%d", "[LAPA-Perf] compat=%s | ManageIntervals=%s | P0=%d"),
         tostring(CompatMode), tostring(CFG.ManageIntervals), p0Count))
     if CompatMode then
-        print("  → 检测到 Performance Fix：间隔与静态优先级由它管理，本模组只追加战斗参与者")
+        print(L("  → 检测到 Performance Fix：间隔与静态优先级由它管理，本模组只追加战斗参与者", "  → Performance Fix detected: intervals and static priority are managed by it; this mod only appends combat participants"))
     else
-        print("  → 未检测到 Performance Fix：本模组自行管理间隔与优先级")
+        print(L("  → 未检测到 Performance Fix：本模组自行管理间隔与优先级", "  → Performance Fix not found: this mod manages intervals and priority itself"))
     end
 end)

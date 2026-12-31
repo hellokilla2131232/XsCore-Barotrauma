@@ -1,15 +1,16 @@
 # LAPA Performance Optimizer for Barotrauma
 
-[![Download latest](https://img.shields.io/badge/Download-Latest-brightgreen?style=for-the-badge)](https://github.com/hellokilla2131232/LAPA-Barotrauma/releases/latest)
-[![Barotrauma](https://img.shields.io/badge/Barotrauma-1.15.41.0-blue)](https://github.com/hellokilla2131232/LAPA-Barotrauma)
+[![Download latest](https://img.shields.io/badge/Download-Latest-brightgreen?style=for-the-badge)](https://github.com/hellokilla2131232/XsCore-Barotrauma/releases/latest)
+[![Barotrauma](https://img.shields.io/badge/Barotrauma-1.15.41.0-blue)](https://github.com/hellokilla2131232/XsCore-Barotrauma)
 [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
-[![Release](https://img.shields.io/github/v/release/hellokilla2131232/LAPA-Barotrauma)](https://github.com/hellokilla2131232/LAPA-Barotrauma/releases)
+[![Release](https://img.shields.io/github/v/release/hellokilla2131232/XsCore-Barotrauma)](https://github.com/hellokilla2131232/XsCore-Barotrauma/releases)
 
 > A pure optimization mod for *Barotrauma*, built around one specific problem: **stutter during AI combat**.
-> Mod version: **1.5.2** ｜ Target game: **1.15.41.0**
+> Mod version: **1.6.0** ｜ Target game: **1.15.41.0**
+> UI language: follows the game language (English / Chinese) automatically; tick **English UI** in ESC → LAPA · AI LOD, or set `language=zh|en|auto` in `AILod.cfg`
 > Only requirement: **C# scripting must be enabled in LuaCs**
 
-**Download**: <https://github.com/hellokilla2131232/LAPA-Barotrauma/releases/latest>
+**Download**: <https://github.com/hellokilla2131232/XsCore-Barotrauma/releases/latest>
 
 中文说明：[README.md](README.md)
 
@@ -20,20 +21,20 @@ Barotrauma's AI cost does not come from *how many* AI there are — it comes fro
 | Duplicated work | Who repeats it | How it is intercepted |
 |---|---|---|
 | `<StatusEffect type="Always">` without `interval` → runs every frame | Engine, driven by content-pack XML | Each instance really runs at most once per second |
-| Stationary NPCs running the full `Update` (pathing + perception + state machine) every frame | Outpost AI | Distant idle units drop to once per 0.25 s |
+| Stationary NPCs running the full `Update` (pathing + perception + state machine) every frame | Outpost AI | Distant idle units drop to once per 0.35 s |
 | Every AI walking the whole item list and allocating a new `List` | `AIObjectiveGetItem` | Cached per submarine for 0.5 s, shared by all AI |
 
 Result: status-effect call volume down **27.5%** (151,400 of 549,720 calls intercepted, measured on 1.13.5.0), and item scans go from "33 duplicate passes" to "1 reused pass".
 
 ## Changelog
 
-Full history in [changes.md](changes.md) (Chinese, the canonical log). Latest build on the [Releases](https://github.com/hellokilla2131232/LAPA-Barotrauma/releases) page.
+Full history in [changes.md](changes.md) (Chinese, the canonical log). Latest build on the [Releases](https://github.com/hellokilla2131232/XsCore-Barotrauma/releases) page.
 
 ## Installation
 
 ### 1. Download and place
 
-Grab **`LAPA-v*.zip`** from [Releases](https://github.com/hellokilla2131232/LAPA-Barotrauma/releases/latest) and extract it into the game root so you get:
+Grab **`LAPA-v*.zip`** from [Releases](https://github.com/hellokilla2131232/XsCore-Barotrauma/releases/latest) and extract it into the game root so you get:
 
 ```
 Barotrauma/LocalMods/LAPA/          three C# plugins + five Lua scripts
@@ -88,7 +89,7 @@ Restart the server to apply. Singleplayer is unaffected.
 | Module | Layer | Purpose | Parameters |
 |---|---|---|---|
 | **StatusThrottlePlugin** | C# | Status-effect throttling | `Always` with `interval<=0` → once per 1.0 s |
-| **AILodPlugin** | C# | Distance-based AI LOD + combat adaptation | Adjustable far radius (default 2000 px), idle units at 0.25 s, shrinks to 25% during combat |
+| **AILodPlugin** | C# | Distance-based AI LOD + combat adaptation | Adjustable far radius (default 1510 px), idle units at 0.35 s, shrinks to 25% during combat |
 | **GetItemsCachePlugin** | C# | `Submarine.GetItems` cache | 0.50 s TTL, per submarine, only `alsoFromConnectedSubs=true` |
 | **TargetThrottle** (merged into AILod) | C# | AI target-selection throttle | Each monster computes `UpdateTargets` once per 3 frames, saving 66% |
 | **xsperffix.lua** | Lua | Combat awareness | Pushes combat participants into the priority queue; auto-detects Performance Fix and switches to compatible mode |
@@ -113,7 +114,7 @@ Open the console (`` ` ``) after launch; all four lines should be present:
 
 ```
 [LAPA-StatusThrottle] 已加载 | interval字段=Interval | type字段=Type(属性) | 已 patch N 个 Apply 重载 | 节流 1.00s
-[LAPA-AILod] 已加载 | 远场 6000px | 闲置 AI 降频至 0.25s | 已 patch N 个 Update 重载
+[LAPA-AILod] 已加载 | 远场 1510px | 闲置 AI 降频至 0.35s | 已 patch N 个 Update 重载
 [LAPA-GetItemsCache] 初始化 | TTL=0.50s | 缓存 Submarine.GetItems，所有 AI 共享
 [LAPA-Perf] 已启用：模式=独立/兼容 | 战区半径=3000
 ```
