@@ -1,5 +1,15 @@
 # LAPA 更新日志
 
+## 1.5.2
+
+修复 1.5.1 引入的周期性卡顿（约每 12 秒一次，主菜单与局内都可能出现）。
+
+### 修复
+
+- **Controller / Turret 提权扫描按 prefab 缓存**（`xsperffix.lua`）：1.5.1 为了保椅子/床/炮塔不被 600 上限挤掉，每 4 轮 Rescan（约 12 秒）会对全部物品逐个 `pcall` + 两次 `GetComponentString`。物品多（上万件）时就是每 12 秒一次几十毫秒的尖峰；主菜单场景同样有 AI 和物品，也会照常触发。现在同一 prefab 只判一次，整轮扫描只包一次 pcall；`IsPriorityItem` 同样按 prefab 缓存。
+- **去掉每帧的 Lua 闭包**：`think` 里的选中物品检测不再每帧新建 `pcall(function() ... end)` 闭包，直接读 `Character.Controlled.SelectedItem`，减少 MoonSharp 分配与周期 GC。
+- **主菜单 / 无可控角色时跳过 Rescan**：不再在主菜单里重建优先表、扫描 ItemList。
+
 ## 1.5.1
 
 修复 1.5.0 的「全局更新间隔 / 物品分桶」改动引起的角色抽搐，并补回物品节流。

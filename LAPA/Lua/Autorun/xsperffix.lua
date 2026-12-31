@@ -83,11 +83,28 @@ local HIGH_PRIORITY_COMPONENTS = {
     "Wearable", "StatusHUD",
 }
 
-local function IsPriorityItem(item)
-    if item == nil then return false end
-    local ok, res = pcall(function()
-        if item.Removed then return false end
+-- 按 prefab 缓存判定结果：同一个 prefab 的所有实例要么全优先、要么全不优先。
+-- 没有缓存时，每 4 轮 Rescan 会对全部物品逐个调用 10+ 次 GetComponentString
+-- （1.2 万件物品时就是每 12 秒一次几十毫秒的尖峰，主菜单场景也一样）。
+local priorityPrefabCache = {}
+local ctlPrefabCache = {}
 
+local function PrefabKey(item)
+    if item == nil then return nil end
+    local p = item.Prefab
+    if p == nil or p.Identifier == nil then return nil end
+    return p.Identifier.Value
+end
+
+local function IsPriorityItem(item)
+    if item == nil or item.Removed then return false end
+    local key = PrefabKey(item)
+    if key ~= nil then
+        local cached = priorityPrefabCache[key]
+        if cached ~= nil then return cached end
+    end
+
+    local ok, res = pcall(function()
         local prefab = item.Prefab
         if prefab ~= nil and prefab.Identifier ~= nil then
             local idv = prefab.Identifier.Value
@@ -103,7 +120,25 @@ local function IsPriorityItem(item)
         end
         return false
     end)
-    return ok and res == true
+    local val = ok and res == true
+    if key ~= nil then priorityPrefabCache[key] = val end
+    return val
+end
+
+-- 是否带 Controller / Turret（同样按 prefab 缓存）
+local function HasControllerOrTurret(item)
+    local key = PrefabKey(item)
+    if key ~= nil then
+        local cached = ctlPrefabCache[key]
+        if cached ~= nil then return cached end
+    end
+    local ok, res = pcall(function()
+        return item.GetComponentString("Controller") ~= nil
+            or item.GetComponentString("Turret") ~= nil
+    end)
+    local val = ok and res == true
+    if key ~= nil then ctlPrefabCache[key] = val end
+    return val
 end
 
 -- ===================== 运行环境判定 =====================
@@ -194,6 +229,13 @@ local function Rescan()
     if not CFG.Enabled then return end
 
     local players = GetPlayers()
+    -- 主菜单 / 读图阶段没有可控角色：主菜单场景本身也有 AI 和物品，
+    -- 不跳过的话每 12 秒的全量扫描会照常触发（表现为主菜单也周期性卡一下）。
+    if Character.Controlled == nil and #players == 0 then
+        lastScan = Timer.GetTime()
+        return
+    end
+
     local zone = FindCombatZones(players)
 
     -- 兼容模式下绝不清空（Performance Fix 的调度会保留，我们只追加）。
@@ -233,8 +275,7 @@ local function Rescan()
 
             -- 正在操作/瞄准的物品（潜望镜控制器、炮塔）必须每帧更新，
             -- 否则 Controller.Update 隔帧才修正站位/朝向，操炮时会左右翻面
-            local sel = nil
-            pcall(function() sel = c.SelectedItem end)
+            local sel = c.SelectedItem
             if sel ~= nil and not sel.Removed then
                 pcall(function() Game.AddPriorityItem(sel) end)
             end
@@ -253,15 +294,11 @@ local function Rescan()
             p0ItemScanTick = 0
             local added = 0
             pcall(function()
-                -- 第一遍：带 Controller / Turret 的物品不设上限，不能被 600 挤掉
+                -- 第一遍：带 Controller / Turret 的物品不设上限，不能被 600 挤掉。
+                -- 判定结果按 prefab 缓存，整轮扫描共用一次 pcall。
                 for item in Item.ItemList do
-                    if item ~= nil and not item.Removed then
-                        local isCtl = false
-                        pcall(function()
-                            isCtl = item.GetComponentString("Controller") ~= nil
-                                 or item.GetComponentString("Turret") ~= nil
-                        end)
-                        if isCtl then Game.AddPriorityItem(item) end
+                    if item ~= nil and not item.Removed and HasControllerOrTurret(item) then
+                        Game.AddPriorityItem(item)
                     end
                 end
                 -- 第二遍：其余关键物品，保留上限保护
@@ -355,10 +392,8 @@ Hook.Add("think", "LAPAPerf.scheduler", function()
     -- 玩家选中新物品（椅子/床/潜望镜…）时立刻提权，不等 3 秒一轮的 Rescan
     if CFG.Enabled and not CompatMode then
         local sel = nil
-        pcall(function()
-            local c = Character.Controlled
-            if c ~= nil then sel = c.SelectedItem end
-        end)
+        local c = Character.Controlled
+        if c ~= nil then sel = c.SelectedItem end
         if sel ~= lastSelectedItem then
             if sel ~= nil and not sel.Removed then
                 pcall(function() Game.AddPriorityItem(sel) end)

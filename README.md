@@ -6,7 +6,7 @@
 [![Release](https://img.shields.io/github/v/release/hellokilla2131232/LAPA-Barotrauma)](https://github.com/hellokilla2131232/LAPA-Barotrauma/releases)
 
 > 面向《潜渊症》的纯优化模组，专门解决「AI 交战时卡顿」。
-> 模组版本：**1.5.1** ｜ 适配游戏：**1.15.41.0**
+> 模组版本：**1.5.2** ｜ 适配游戏：**1.15.41.0**
 > 唯一前提：**LuaCs 的 C# 脚本开关必须打开**
 
 **下载地址**：<https://github.com/hellokilla2131232/LAPA-Barotrauma/releases/latest>
